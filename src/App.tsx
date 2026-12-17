@@ -22,6 +22,7 @@ import { useGuitarAudioInput } from './hooks/useGuitarAudioInput';
 import { useYouTubePlayer } from './hooks/useYouTubePlayer';
 import { useStemPlayer } from './hooks/useStemPlayer';
 import { useTabAudioCapture } from './hooks/useTabAudioCapture';
+import { useLiveTabStemStream } from './hooks/useLiveTabStemStream';
 import { runCountIn } from './audio/metronome';
 import { AudioInterfaceBar } from './components/AudioInterfaceBar';
 import { PedalboardPanel } from './components/PedalboardPanel';
@@ -198,6 +199,7 @@ export default function App() {
 
   const player = useYouTubePlayer(videoId, handleYouTubeTick);
   const stem = useStemPlayer(handleStemTick);
+  const liveStream = useLiveTabStemStream(stem.mixer);
 
   const handleStartTabCapture = useCallback(() => {
     if (!videoId) return;
@@ -653,6 +655,7 @@ export default function App() {
               player={player}
               stem={stem}
               tabCapture={tabCapture}
+              liveStream={liveStream}
               onStartTabCapture={handleStartTabCapture}
               activeCurrentTime={activeCurrentTime}
               activeDuration={activeDuration}

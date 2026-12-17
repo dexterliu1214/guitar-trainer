@@ -24,6 +24,7 @@ import type {
 import type { UseYouTubePlayerReturn } from '../hooks/useYouTubePlayer';
 import type { UseStemPlayerReturn } from '../hooks/useStemPlayer';
 import type { UseTabAudioCaptureReturn } from '../hooks/useTabAudioCapture';
+import type { UseLiveTabStemStreamReturn } from '../hooks/useLiveTabStemStream';
 import { StemMixerPanel } from './StemMixerPanel';
 import {
   YOUTUBE_BACKING_SHORTCUTS,
@@ -36,6 +37,7 @@ interface YouTubePlayAlongProps {
   player: UseYouTubePlayerReturn;
   stem: UseStemPlayerReturn;
   tabCapture: UseTabAudioCaptureReturn;
+  liveStream: UseLiveTabStemStreamReturn;
   onStartTabCapture: () => void;
   activeCurrentTime: number;
   activeDuration: number;
@@ -74,6 +76,7 @@ export function YouTubePlayAlong({
   player,
   stem,
   tabCapture,
+  liveStream,
   onStartTabCapture,
   activeCurrentTime,
   activeDuration,
@@ -641,10 +644,9 @@ export function YouTubePlayAlong({
         </div>
       )}
 
-      {/* Pure-Browser WebGPU/WASM AI 4-Stem Mixer + Streaming YouTube Tab Capture */}
+      {/* Pure-Browser WebGPU/WASM AI 4-Stem Mixer + Live Buffered Tab Stream */}
       <StemMixerPanel
         videoId={videoId}
-        videoTitle={player.videoTitle}
         hasLoopRange={
           loopStart !== null && loopEnd !== null && loopEnd > loopStart
         }
@@ -652,6 +654,7 @@ export function YouTubePlayAlong({
         loopEnd={loopEnd}
         stem={stem}
         tabCapture={tabCapture}
+        liveStream={liveStream}
         onStartTabCapture={onStartTabCapture}
       />
     </div>

@@ -660,3 +660,298 @@ export class StreamingDemucsSession {
     return packageResultToBlobs(result, duration, this.backend, this.sampleRate);
   }
 }
+
+export interface LiveStemChannelLevels {
+  drums: number;
+  bass: number;
+  other: number;
+  vocals: number;
+}
+
+export interface LiveStreamStatusUpdate {
+  state: 'buffering' | 'playing' | 'rebuffering';
+  bufferedSec: number;
+  segmentsPlayed: number;
+  lastInferMs: number;
+}
+
+/**
+ * Real-Time Buffered Streaming Demucs Player:
+ * Captures live audio from another tab (e.g. YouTube with suppressLocalAudioPlayback: true),
+ * buffers the first ~7.8s + ~1.5s inference (~9-10s total), and then plays continuous,
+ * gapless, crossfaded 4-stem audio through 4 live Web Audio GainNodes so the user can
+ * mute/adjust Guitar, Vocals, Drums, and Bass in REAL TIME while playing guitar!
+ */
+export class LiveStreamingDemucsPlayer {
+  private session: ort.InferenceSession;
+  private playCtx: AudioContext;
+  private sampleRate: number;
+  private onStatus: (status: LiveStreamStatusUpdate) => void;
+
+  private gainNodes: [GainNode, GainNode, GainNode, GainNode]; // [drums, bass, other, vocals]
+  private activeSources = new Set<AudioBufferSourceNode>();
+
+  private rawLeftChunks: Float32Array[] = [];
+  private rawRightChunks: Float32Array[] = [];
+  private capturedSamples = 0;
+  private nextSegmentStart = 0;
+  private inferBusy = false;
+  private stopped = false;
+
+  private readonly trainingSamples = CONSTANTS.TRAINING_SAMPLES; // 343980 (~7.80s)
+  private readonly stride = Math.floor(
+    CONSTANTS.TRAINING_SAMPLES * (1 - CONSTANTS.SEGMENT_OVERLAP)
+  ); // 257985 (~5.85s)
+  private readonly overlap =
+    CONSTANTS.TRAINING_SAMPLES -
+    Math.floor(CONSTANTS.TRAINING_SAMPLES * (1 - CONSTANTS.SEGMENT_OVERLAP)); // 85995 (~1.95s)
+
+  private prevTail: [
+    DemucsTrackData,
+    DemucsTrackData,
+    DemucsTrackData,
+    DemucsTrackData,
+  ] | null = null;
+
+  private nextScheduleTime: number | null = null;
+  private segmentsPlayed = 0;
+
+  constructor(
+    session: ort.InferenceSession,
+    playCtx: AudioContext,
+    sampleRate: number,
+    initialLevels: LiveStemChannelLevels,
+    onStatus: (status: LiveStreamStatusUpdate) => void
+  ) {
+    this.session = session;
+    this.playCtx = playCtx;
+    this.sampleRate = sampleRate;
+    this.onStatus = onStatus;
+
+    this.gainNodes = [
+      playCtx.createGain(), // 0: drums
+      playCtx.createGain(), // 1: bass
+      playCtx.createGain(), // 2: other (guitar)
+      playCtx.createGain(), // 3: vocals
+    ];
+    this.gainNodes.forEach((g) => g.connect(playCtx.destination));
+    this.setLevels(initialLevels);
+  }
+
+  setLevels(levels: LiveStemChannelLevels): void {
+    const now = this.playCtx.currentTime;
+    this.gainNodes[0].gain.setTargetAtTime(levels.drums, now, 0.015);
+    this.gainNodes[1].gain.setTargetAtTime(levels.bass, now, 0.015);
+    this.gainNodes[2].gain.setTargetAtTime(levels.other, now, 0.015);
+    this.gainNodes[3].gain.setTargetAtTime(levels.vocals, now, 0.015);
+  }
+
+  pushStereoPcm(left: Float32Array, right: Float32Array): void {
+    if (this.stopped) return;
+    this.rawLeftChunks.push(left);
+    this.rawRightChunks.push(right);
+    this.capturedSamples += left.length;
+
+    if (this.segmentsPlayed === 0 && !this.inferBusy) {
+      this.onStatus({
+        state: 'buffering',
+        bufferedSec: Math.min(
+          this.trainingSamples / this.sampleRate,
+          this.capturedSamples / this.sampleRate
+        ),
+        segmentsPlayed: 0,
+        lastInferMs: 0,
+      });
+    }
+
+    if (
+      !this.inferBusy &&
+      this.nextSegmentStart + this.trainingSamples <= this.capturedSamples
+    ) {
+      this.drainQueue();
+    }
+  }
+
+  private extractWindow(start: number): {
+    left: Float32Array;
+    right: Float32Array;
+  } {
+    const left = new Float32Array(this.trainingSamples);
+    const right = new Float32Array(this.trainingSamples);
+    const end = Math.min(start + this.trainingSamples, this.capturedSamples);
+
+    let cursor = 0;
+    for (let c = 0; c < this.rawLeftChunks.length; c++) {
+      const chunkL = this.rawLeftChunks[c];
+      const chunkR = this.rawRightChunks[c];
+      const chunkEnd = cursor + chunkL.length;
+
+      if (chunkEnd > start && cursor < end) {
+        const srcStart = Math.max(0, start - cursor);
+        const srcEnd = Math.min(chunkL.length, end - cursor);
+        const dstOffset = cursor + srcStart - start;
+        left.set(chunkL.subarray(srcStart, srcEnd), dstOffset);
+        right.set(chunkR.subarray(srcStart, srcEnd), dstOffset);
+      }
+
+      cursor = chunkEnd;
+      if (cursor >= end) break;
+    }
+
+    return { left, right };
+  }
+
+  /**
+   * Free already-processed raw PCM chunks from memory so hours-long jamming stays light on RAM.
+   */
+  private trimConsumedChunks(): void {
+    let droppedSamples = 0;
+    while (this.rawLeftChunks.length > 0) {
+      const len = this.rawLeftChunks[0].length;
+      if (droppedSamples + len <= this.nextSegmentStart) {
+        droppedSamples += len;
+        this.rawLeftChunks.shift();
+        this.rawRightChunks.shift();
+      } else {
+        break;
+      }
+    }
+    if (droppedSamples > 0) {
+      this.nextSegmentStart -= droppedSamples;
+      this.capturedSamples -= droppedSamples;
+    }
+  }
+
+  private scheduleCrossfadedChunk(
+    tracks: [DemucsTrackData, DemucsTrackData, DemucsTrackData, DemucsTrackData],
+    inferMs: number
+  ): void {
+    const outLen = this.stride;
+    const now = this.playCtx.currentTime;
+    let rebuffered = false;
+
+    if (this.nextScheduleTime === null || this.nextScheduleTime < now + 0.04) {
+      if (this.nextScheduleTime !== null) rebuffered = true;
+      this.nextScheduleTime = now + 0.12;
+    }
+
+    const startTime = this.nextScheduleTime;
+    const nextTail: DemucsTrackData[] = [];
+
+    for (let t = 0; t < 4; t++) {
+      const audioBuf = this.playCtx.createBuffer(2, outLen, this.sampleRate);
+      const dstL = audioBuf.getChannelData(0);
+      const dstR = audioBuf.getChannelData(1);
+      const srcL = tracks[t].left;
+      const srcR = tracks[t].right;
+
+      if (this.prevTail) {
+        const tailL = this.prevTail[t].left;
+        const tailR = this.prevTail[t].right;
+        const ov = Math.min(this.overlap, outLen);
+        for (let i = 0; i < ov; i++) {
+          const alpha = i / ov;
+          const inv = 1 - alpha;
+          dstL[i] = tailL[i] * inv + srcL[i] * alpha;
+          dstR[i] = tailR[i] * inv + srcR[i] * alpha;
+        }
+        for (let i = ov; i < outLen; i++) {
+          dstL[i] = srcL[i];
+          dstR[i] = srcR[i];
+        }
+      } else {
+        // First segment: short 15ms fade-in for click-free start
+        const fadeLen = Math.min(660, outLen);
+        for (let i = 0; i < fadeLen; i++) {
+          const g = i / fadeLen;
+          dstL[i] = srcL[i] * g;
+          dstR[i] = srcR[i] * g;
+        }
+        for (let i = fadeLen; i < outLen; i++) {
+          dstL[i] = srcL[i];
+          dstR[i] = srcR[i];
+        }
+      }
+
+      // Save tail [stride .. trainingSamples) for seamless crossfade with next chunk
+      nextTail.push({
+        left: srcL.slice(outLen, outLen + this.overlap),
+        right: srcR.slice(outLen, outLen + this.overlap),
+      });
+
+      const srcNode = this.playCtx.createBufferSource();
+      srcNode.buffer = audioBuf;
+      srcNode.connect(this.gainNodes[t]);
+      srcNode.onended = () => {
+        this.activeSources.delete(srcNode);
+      };
+      this.activeSources.add(srcNode);
+      srcNode.start(startTime);
+    }
+
+    this.prevTail = nextTail as [
+      DemucsTrackData,
+      DemucsTrackData,
+      DemucsTrackData,
+      DemucsTrackData,
+    ];
+    this.nextScheduleTime = startTime + outLen / this.sampleRate;
+    this.segmentsPlayed++;
+
+    this.onStatus({
+      state: rebuffered ? 'rebuffering' : 'playing',
+      bufferedSec: Math.max(0, this.nextScheduleTime - this.playCtx.currentTime),
+      segmentsPlayed: this.segmentsPlayed,
+      lastInferMs: Math.round(inferMs),
+    });
+  }
+
+  private drainQueue(): void {
+    if (this.inferBusy || this.stopped) return;
+    this.inferBusy = true;
+
+    void (async () => {
+      try {
+        while (
+          !this.stopped &&
+          this.nextSegmentStart + this.trainingSamples <= this.capturedSamples
+        ) {
+          const { left, right } = this.extractWindow(this.nextSegmentStart);
+          const t0 = performance.now();
+          const tracks = await inferSingleSegment(this.session, left, right);
+          const inferMs = performance.now() - t0;
+
+          if (this.stopped) break;
+          this.nextSegmentStart += this.stride;
+          this.trimConsumedChunks();
+          this.scheduleCrossfadedChunk(tracks, inferMs);
+        }
+      } finally {
+        this.inferBusy = false;
+      }
+    })();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.activeSources.forEach((s) => {
+      try {
+        s.stop();
+        s.disconnect();
+      } catch {
+        // ignore
+      }
+    });
+    this.activeSources.clear();
+    this.gainNodes.forEach((g) => {
+      try {
+        g.disconnect();
+      } catch {
+        // ignore
+      }
+    });
+    this.rawLeftChunks = [];
+    this.rawRightChunks = [];
+    this.prevTail = null;
+  }
+}
