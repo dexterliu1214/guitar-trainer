@@ -33,6 +33,7 @@ const CAB_OPTIONS: Array<{ id: CabSimMode; label: string }> = [
 export function PedalboardPanel({ audio, songBpm }: PedalboardPanelProps) {
   const { pedalboard } = audio;
   const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragArmedIndex, setDragArmedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
   const handleSyncDelayToBpm = (multiplier: 1 | 0.75) => {
@@ -202,8 +203,14 @@ export function PedalboardPanel({ audio, songBpm }: PedalboardPanelProps) {
             return (
               <div key={pedal.id} className="flex items-center gap-2 flex-1 min-w-[144px]">
                 <div
-                  draggable
-                  onDragStart={() => setDragIndex(index)}
+                  draggable={dragArmedIndex === index}
+                  onDragStart={(e) => {
+                    if (dragArmedIndex !== index) {
+                      e.preventDefault();
+                      return;
+                    }
+                    setDragIndex(index);
+                  }}
                   onDragOver={(e) => {
                     e.preventDefault();
                     setDragOverIndex(index);
@@ -215,10 +222,12 @@ export function PedalboardPanel({ audio, songBpm }: PedalboardPanelProps) {
                       audio.reorderPedal(dragIndex, index);
                     }
                     setDragIndex(null);
+                    setDragArmedIndex(null);
                     setDragOverIndex(null);
                   }}
                   onDragEnd={() => {
                     setDragIndex(null);
+                    setDragArmedIndex(null);
                     setDragOverIndex(null);
                   }}
                   className={`flex flex-col justify-between w-full h-full rounded-xl border-2 bg-gradient-to-b p-2.5 transition-all ${
@@ -234,9 +243,17 @@ export function PedalboardPanel({ audio, songBpm }: PedalboardPanelProps) {
                   {/* Pedal Header: Reorder + LED */}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-1">
-                      <div className="flex items-center gap-1 text-zinc-500 cursor-grab active:cursor-grabbing">
+                      <div
+                        onPointerDown={() => setDragArmedIndex(index)}
+                        onPointerUp={() => setDragArmedIndex(null)}
+                        onMouseLeave={() => {
+                          if (dragIndex === null) setDragArmedIndex(null);
+                        }}
+                        title="按住這裡拖曳調整單顆串接順序"
+                        className="flex items-center gap-1 rounded px-1 py-0.5 text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-200 cursor-grab active:cursor-grabbing select-none"
+                      >
                         <GripVertical className="h-3.5 w-3.5" />
-                        <span className="font-mono text-[10px] text-zinc-400">
+                        <span className="font-mono text-[10px]">
                           #{index + 1}
                         </span>
                       </div>
@@ -299,6 +316,10 @@ export function PedalboardPanel({ audio, songBpm }: PedalboardPanelProps) {
                           </div>
                           <input
                             type="range"
+                            draggable={false}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onDragStart={(e) => e.preventDefault()}
                             min={spec.min}
                             max={spec.max}
                             step={spec.step}
