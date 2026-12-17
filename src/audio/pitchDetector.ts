@@ -10,30 +10,51 @@ import { PedalboardGraph } from './pedalboard';
 
 export type AudioInputChannel = 'mix' | 'ch1' | 'ch2';
 
-export interface AudioInputDevice {
+export interface AudioDeviceOption {
   deviceId: string;
   label: string;
 }
 
 export interface PitchEngineConfig {
   deviceId?: string;
+  outputDeviceId?: string;
   channel: AudioInputChannel;
   noiseGate: number;
   pedalboard: PedalboardConfig;
 }
 
+interface ExtendedAudioContext extends AudioContext {
+  setSinkId?: (sinkId: string) => Promise<void>;
+}
+
+interface LowLatencyAudioTrackConstraints extends MediaTrackConstraints {
+  latency?: number | ConstrainDoubleRange;
+}
+
 /**
- * Enumerates available audio input devices (including USB Guitar Audio Interfaces).
+ * Enumerates available audio input and output devices (including USB Audio Interfaces).
  */
-export async function listAudioInputDevices(): Promise<AudioInputDevice[]> {
-  if (!navigator.mediaDevices?.enumerateDevices) return [];
+export async function listAudioDevices(): Promise<{
+  inputs: AudioDeviceOption[];
+  outputs: AudioDeviceOption[];
+}> {
+  if (!navigator.mediaDevices?.enumerateDevices) {
+    return { inputs: [], outputs: [] };
+  }
   const devices = await navigator.mediaDevices.enumerateDevices();
-  return devices
+  const inputs = devices
     .filter((d) => d.kind === 'audioinput')
     .map((d, idx) => ({
       deviceId: d.deviceId,
       label: d.label || `音訊輸入裝置 ${idx + 1}`,
     }));
+  const outputs = devices
+    .filter((d) => d.kind === 'audiooutput')
+    .map((d, idx) => ({
+      deviceId: d.deviceId,
+      label: d.label || `音訊輸出裝置 ${idx + 1}`,
+    }));
+  return { inputs, outputs };
 }
 
 /**
@@ -100,12 +121,13 @@ function detectPitchYIN(
 }
 
 /**
- * Full Web Audio engine supporting USB Guitar Audio Interfaces, per-channel routing
- * (Ch 1 / Ch 2 Hi-Z / Mix), DRY YIN pitch detection, and a modular reorderable Pedalboard.
+ * Low-latency Web Audio engine supporting USB Guitar Audio Interfaces,
+ * per-channel routing, DRY YIN pitch detection, AudioWorklet Noise Gate,
+ * and dynamic output sink routing (setSinkId).
  */
 export class GuitarPitchEngine {
   private stream: MediaStream | null = null;
-  private ctx: AudioContext | null = null;
+  private ctx: ExtendedAudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private ch1Gain: GainNode | null = null;
   private ch2Gain: GainNode | null = null;
@@ -116,6 +138,7 @@ export class GuitarPitchEngine {
     new ArrayBuffer(4096 * 4)
   );
   private recentMidis: number[] = [];
+  private lastYinRunMs = 0;
 
   private config: PitchEngineConfig = {
     channel: 'mix',
@@ -128,14 +151,42 @@ export class GuitarPitchEngine {
     this.onUpdate = onUpdate;
   }
 
+  getLatencyMs(): number | null {
+    if (!this.ctx) return null;
+    const base = typeof this.ctx.baseLatency === 'number' ? this.ctx.baseLatency : 0;
+    const out =
+      typeof this.ctx.outputLatency === 'number' ? this.ctx.outputLatency : 0;
+    const totalMs = Math.round((base + out) * 1000);
+    return Number.isFinite(totalMs) && totalMs > 0 ? totalMs : null;
+  }
+
+  supportsOutputSelection(): boolean {
+    return (
+      typeof AudioContext !== 'undefined' &&
+      'setSinkId' in AudioContext.prototype
+    );
+  }
+
+  async setOutputDevice(outputDeviceId: string): Promise<void> {
+    this.config.outputDeviceId = outputDeviceId;
+    if (this.ctx?.setSinkId) {
+      try {
+        await this.ctx.setSinkId(outputDeviceId === 'default' ? '' : outputDeviceId);
+      } catch {
+        // Some browsers reject invalid sinkId; keep current output
+      }
+    }
+  }
+
   async start(config: PitchEngineConfig): Promise<void> {
     this.stop();
     this.config = { ...config };
 
-    const audioConstraints: MediaTrackConstraints = {
+    const audioConstraints: LowLatencyAudioTrackConstraints = {
       echoCancellation: false,
       noiseSuppression: false,
       autoGainControl: false,
+      latency: { ideal: 0.002 },
       channelCount: { ideal: 2 },
       ...(config.deviceId && config.deviceId !== 'default'
         ? { deviceId: { exact: config.deviceId } }
@@ -150,7 +201,29 @@ export class GuitarPitchEngine {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext })
         .webkitAudioContext;
-    this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+
+    // Request lowest possible hardware buffer (~2-3ms / 128 samples at 48kHz)
+    try {
+      this.ctx = new AudioCtx({
+        latencyHint: 0.002,
+      }) as ExtendedAudioContext;
+    } catch {
+      this.ctx = new AudioCtx({
+        latencyHint: 'interactive',
+      }) as ExtendedAudioContext;
+    }
+
+    if (
+      config.outputDeviceId &&
+      config.outputDeviceId !== 'default' &&
+      this.ctx.setSinkId
+    ) {
+      try {
+        await this.ctx.setSinkId(config.outputDeviceId);
+      } catch {
+        // Fallback to system default output
+      }
+    }
 
     const source = this.ctx.createMediaStreamSource(this.stream);
     const splitter = this.ctx.createChannelSplitter(2);
@@ -167,7 +240,6 @@ export class GuitarPitchEngine {
     this.ch2Gain.connect(monoBus);
 
     // Branch 1: Clean DRY filtered signal into YIN Pitch Analyser
-    // (Pedalboard FX NEVER affect pitch detection accuracy!)
     const hp = this.ctx.createBiquadFilter();
     hp.type = 'highpass';
     hp.frequency.value = 60;
@@ -182,8 +254,8 @@ export class GuitarPitchEngine {
 
     monoBus.connect(hp).connect(lp).connect(this.analyser);
 
-    // Branch 2: Modular Pedalboard Graph -> Speakers/Headphones
-    this.pedalboardGraph = new PedalboardGraph(this.ctx);
+    // Branch 2: Ultra-Low-Latency Modular Pedalboard Graph -> Output
+    this.pedalboardGraph = await PedalboardGraph.create(this.ctx);
     monoBus.connect(this.pedalboardGraph.input);
     this.pedalboardGraph.output.connect(this.ctx.destination);
 
@@ -209,8 +281,8 @@ export class GuitarPitchEngine {
           : this.config.channel === 'mix'
             ? 0.75
             : 0;
-      this.ch1Gain.gain.setTargetAtTime(g1, now, 0.01);
-      this.ch2Gain.gain.setTargetAtTime(g2, now, 0.01);
+      this.ch1Gain.gain.setTargetAtTime(g1, now, 0.008);
+      this.ch2Gain.gain.setTargetAtTime(g2, now, 0.008);
     }
 
     if (this.pedalboardGraph) {
@@ -245,44 +317,56 @@ export class GuitarPitchEngine {
 
     this.analyser.getFloatTimeDomainData(this.buffer);
 
+    // Compute fast peak + RMS over ONLY the most recent 512 samples (~10ms) for snappy metering & fallback gate
+    const len = this.buffer.length;
+    const recentStart = Math.max(0, len - 512);
     let sumSq = 0;
-    for (let i = 0; i < this.buffer.length; i++) {
-      sumSq += this.buffer[i] * this.buffer[i];
+    let peak = 0;
+    for (let i = recentStart; i < len; i++) {
+      const v = this.buffer[i];
+      sumSq += v * v;
+      const a = Math.abs(v);
+      if (a > peak) peak = a;
     }
-    const rms = Math.sqrt(sumSq / this.buffer.length);
+    const rms = Math.sqrt(sumSq / (len - recentStart));
 
-    // Feed dry RMS to the Noise Gate pedal in the pedalboard
-    this.pedalboardGraph?.tickRms(rms);
+    // Only triggers if browser lacked AudioWorklet fallback
+    this.pedalboardGraph?.tickPeak(peak);
 
-    if (rms < this.config.noiseGate) {
-      this.recentMidis = [];
-      this.onUpdate(null, rms);
-    } else {
-      const result = detectPitchYIN(this.buffer, this.ctx.sampleRate);
-      if (result) {
-        const midiFloat = frequencyToMidiFloat(result.frequency);
-        const midi = Math.round(midiFloat);
-        const cents = Math.round((midiFloat - midi) * 100);
+    const nowMs = performance.now();
+    // Run heavy YIN pitch detection at ~30Hz (every 32ms) so main thread stays silky smooth
+    if (nowMs - this.lastYinRunMs >= 32) {
+      this.lastYinRunMs = nowMs;
+      if (rms < this.config.noiseGate) {
+        this.recentMidis = [];
+        this.onUpdate(null, rms);
+      } else {
+        const result = detectPitchYIN(this.buffer, this.ctx.sampleRate);
+        if (result) {
+          const midiFloat = frequencyToMidiFloat(result.frequency);
+          const midi = Math.round(midiFloat);
+          const cents = Math.round((midiFloat - midi) * 100);
 
-        this.recentMidis.push(midi);
-        if (this.recentMidis.length > 3) this.recentMidis.shift();
-        const isStable =
-          this.recentMidis.length >= 2 &&
-          this.recentMidis.every((m) => Math.abs(m - midi) <= 1);
+          this.recentMidis.push(midi);
+          if (this.recentMidis.length > 3) this.recentMidis.shift();
+          const isStable =
+            this.recentMidis.length >= 2 &&
+            this.recentMidis.every((m) => Math.abs(m - midi) <= 1);
 
-        if (isStable) {
-          this.onUpdate(
-            {
-              frequency: result.frequency,
-              midi,
-              noteName: midiToNoteName(midi),
-              octave: midiToOctave(midi),
-              cents,
-              rms,
-              timestamp: Date.now(),
-            },
-            rms
-          );
+          if (isStable) {
+            this.onUpdate(
+              {
+                frequency: result.frequency,
+                midi,
+                noteName: midiToNoteName(midi),
+                octave: midiToOctave(midi),
+                cents,
+                rms,
+                timestamp: Date.now(),
+              },
+              rms
+            );
+          }
         }
       }
     }

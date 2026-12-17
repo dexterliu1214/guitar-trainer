@@ -9,17 +9,21 @@ import {
 } from '../types/pedalboard';
 import {
   GuitarPitchEngine,
-  listAudioInputDevices,
+  listAudioDevices,
+  type AudioDeviceOption,
   type AudioInputChannel,
-  type AudioInputDevice,
 } from '../audio/pitchDetector';
 import { useLocalStorage } from './useLocalStorage';
 
 export interface GuitarAudioInputState {
   isListening: boolean;
   error: string | null;
-  devices: AudioInputDevice[];
+  devices: AudioDeviceOption[];
+  outputDevices: AudioDeviceOption[];
+  supportsOutputSelection: boolean;
   selectedDeviceId: string;
+  selectedOutputId: string;
+  latencyMs: number | null;
   channel: AudioInputChannel;
   noiseGate: number;
   pedalboard: PedalboardConfig;
@@ -30,6 +34,7 @@ export interface GuitarAudioInputState {
   stopListening: () => void;
   refreshDevices: () => Promise<void>;
   setSelectedDeviceId: (id: string) => void;
+  setSelectedOutputId: (id: string) => void;
   setChannel: (ch: AudioInputChannel) => void;
   setNoiseGate: (gate: number) => void;
   setMonitorEnabled: (enabled: boolean) => void;
@@ -45,8 +50,11 @@ export interface GuitarAudioInputState {
 export function useGuitarAudioInput(): GuitarAudioInputState {
   const [isListening, setIsListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [devices, setDevices] = useState<AudioInputDevice[]>([]);
+  const [devices, setDevices] = useState<AudioDeviceOption[]>([]);
+  const [outputDevices, setOutputDevices] = useState<AudioDeviceOption[]>([]);
   const [selectedDeviceId, setSelectedDeviceIdState] = useState('default');
+  const [selectedOutputId, setSelectedOutputIdState] = useState('default');
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [channel, setChannelState] = useState<AudioInputChannel>('mix');
   const [noiseGate, setNoiseGateState] = useState(0.01);
   const [pedalboard, setPedalboard] = useLocalStorage<PedalboardConfig>(
@@ -60,12 +68,16 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
   const engineRef = useRef<GuitarPitchEngine | null>(null);
   const configRef = useRef({
     deviceId: 'default',
+    outputDeviceId: 'default',
     channel: 'mix' as AudioInputChannel,
     noiseGate: 0.01,
     pedalboard,
   });
 
-  // Sync persisted pedalboard changes immediately into running Web Audio graph
+  const supportsOutputSelection =
+    typeof AudioContext !== 'undefined' &&
+    'setSinkId' in AudioContext.prototype;
+
   useEffect(() => {
     configRef.current.pedalboard = pedalboard;
     engineRef.current?.applyLiveConfig({ pedalboard });
@@ -73,8 +85,9 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
 
   const refreshDevices = useCallback(async () => {
     try {
-      const list = await listAudioInputDevices();
-      setDevices(list);
+      const { inputs, outputs } = await listAudioDevices();
+      setDevices(inputs);
+      setOutputDevices(outputs);
     } catch {
       // Ignore permission errors before first capture
     }
@@ -97,6 +110,7 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
     setIsListening(false);
     setLivePitch(null);
     setInputLevel(0);
+    setLatencyMs(null);
   }, []);
 
   const startListening = useCallback(
@@ -124,11 +138,17 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
       try {
         await engineRef.current.start({
           deviceId: targetDevice,
+          outputDeviceId: configRef.current.outputDeviceId,
           channel: configRef.current.channel,
           noiseGate: configRef.current.noiseGate,
           pedalboard: configRef.current.pedalboard,
         });
         setIsListening(true);
+        setLatencyMs(engineRef.current.getLatencyMs());
+        // Refresh latency again after 500ms when outputLatency settles
+        window.setTimeout(() => {
+          setLatencyMs(engineRef.current?.getLatencyMs() ?? null);
+        }, 500);
         await refreshDevices();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -153,6 +173,16 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
     },
     [isListening, startListening]
   );
+
+  const setSelectedOutputId = useCallback((id: string) => {
+    setSelectedOutputIdState(id);
+    configRef.current.outputDeviceId = id;
+    void engineRef.current?.setOutputDevice(id).then(() => {
+      window.setTimeout(() => {
+        setLatencyMs(engineRef.current?.getLatencyMs() ?? null);
+      }, 300);
+    });
+  }, []);
 
   const setChannel = useCallback((ch: AudioInputChannel) => {
     setChannelState(ch);
@@ -265,7 +295,11 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
     isListening,
     error,
     devices,
+    outputDevices,
+    supportsOutputSelection,
     selectedDeviceId,
+    selectedOutputId,
+    latencyMs,
     channel,
     noiseGate,
     pedalboard,
@@ -276,6 +310,7 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
     stopListening,
     refreshDevices,
     setSelectedDeviceId,
+    setSelectedOutputId,
     setChannel,
     setNoiseGate,
     setMonitorEnabled,

@@ -9,6 +9,8 @@ import {
   Sparkles,
   Volume2,
   Clock,
+  Headphones,
+  Zap,
 } from 'lucide-react';
 import type { GuitarAudioInputState } from '../hooks/useGuitarAudioInput';
 import {
@@ -95,6 +97,45 @@ export function PedalboardPanel({ audio, songBpm }: PedalboardPanelProps) {
               </button>
             ))}
           </div>
+
+          {/* Output Sink Selector (route straight back to USB Audio Interface headphones for lowest latency!) */}
+          {audio.supportsOutputSelection && audio.outputDevices.length > 0 && (
+            <div
+              className="flex items-center gap-1.5"
+              title="強烈建議將監聽輸出設為「錄音介面耳機輸出」或有線耳機，避免藍牙耳機造成延遲"
+            >
+              <Headphones className="h-3.5 w-3.5 text-zinc-400" />
+              <select
+                value={audio.selectedOutputId}
+                onChange={(e) => audio.setSelectedOutputId(e.target.value)}
+                className="max-w-[180px] rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-200 focus:border-amber-500 focus:outline-none"
+              >
+                <option value="default">系統預設輸出</option>
+                {audio.outputDevices.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Live Web Audio Latency Badge */}
+          {audio.isListening && audio.latencyMs !== null && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                audio.latencyMs <= 16
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : audio.latencyMs <= 35
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                    : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+              }`}
+              title="瀏覽器回報的 Web Audio 緩衝延遲（不含藍牙無線傳輸延遲）"
+            >
+              <Zap className="h-3 w-3" />
+              緩衝 ~{audio.latencyMs}ms
+            </span>
+          )}
         </div>
 
         {/* One-Click Tone Presets */}
@@ -326,6 +367,13 @@ export function PedalboardPanel({ audio, songBpm }: PedalboardPanelProps) {
           })}
         </div>
       </div>
+
+      {audio.isListening && audio.pedalboard.monitorEnabled && (
+        <p className="text-[11px] text-zinc-400">
+          ⚡ <strong className="text-zinc-300">低延遲小提醒：</strong>
+          若仍感覺延遲，請確認耳機是<span className="text-amber-300">直接插在錄音介面或電腦的有線耳機</span>（AirPods／藍牙耳機光無線傳輸就會多 80–200ms 延遲）；並於上方「輸出裝置」直接選錄音介面。另外，開啟 <span className="text-zinc-200">Compressor</span> 單顆會額外增加瀏覽器內建 6ms 緩衝。
+        </p>
+      )}
 
       {!audio.isListening && (
         <p className="text-[11px] text-amber-300/90">
