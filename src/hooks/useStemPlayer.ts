@@ -49,7 +49,15 @@ export interface StemServerHealth {
   cachedCount?: number;
 }
 
-const DEFAULT_SERVER_URL = 'http://127.0.0.1:8765';
+function getInitialServerUrl(): string {
+  if (typeof window !== 'undefined') {
+    const { hostname, port, origin } = window.location;
+    if ((hostname === 'localhost' || hostname === '127.0.0.1') && port === '8765') {
+      return origin;
+    }
+  }
+  return 'http://localhost:8765';
+}
 
 function makeDefaultMixer(): Record<StemName, StemChannelState> {
   return {
@@ -94,7 +102,7 @@ export function useStemPlayer(
   videoId: string | null,
   onTimeTick?: (currentTime: number, isPlaying: boolean) => void
 ): UseStemPlayerReturn {
-  const serverUrl = DEFAULT_SERVER_URL;
+  const [serverUrl, setServerUrl] = useState<string>(getInitialServerUrl);
   const [serverHealth, setServerHealth] = useState<StemServerHealth>({
     online: false,
   });
@@ -204,27 +212,43 @@ export function useStemPlayer(
   );
 
   const checkServerHealth = useCallback(async () => {
-    try {
-      const res = await fetch(`${serverUrl}/health`, {
-        signal: AbortSignal.timeout(2000),
-      });
-      if (!res.ok) throw new Error('bad status');
-      const data = (await res.json()) as {
-        ok: boolean;
-        model?: string;
-        device?: string;
-        cachedCount?: number;
-      };
-      setServerHealth({
-        online: Boolean(data.ok),
-        model: data.model,
-        device: data.device,
-        cachedCount: data.cachedCount,
-      });
-    } catch {
-      setServerHealth({ online: false });
+    const candidates = Array.from(
+      new Set([
+        getInitialServerUrl(),
+        'http://localhost:8765',
+        'http://127.0.0.1:8765',
+      ])
+    );
+
+    for (const candidate of candidates) {
+      try {
+        const res = await fetch(`${candidate}/health`, {
+          signal: AbortSignal.timeout(2000),
+        });
+        if (!res.ok) continue;
+        const data = (await res.json()) as {
+          ok: boolean;
+          model?: string;
+          device?: string;
+          cachedCount?: number;
+        };
+        if (data.ok) {
+          setServerUrl(candidate);
+          setServerHealth({
+            online: true,
+            model: data.model,
+            device: data.device,
+            cachedCount: data.cachedCount,
+          });
+          return;
+        }
+      } catch {
+        // Try next candidate
+      }
     }
-  }, [serverUrl]);
+
+    setServerHealth({ online: false });
+  }, []);
 
   useEffect(() => {
     void checkServerHealth();

@@ -161,8 +161,14 @@ export function StemMixerPanel({
               )}
             </button>
           </div>
-          <p className="text-[11px] text-zinc-500">
-            啟動後點上方「重新偵測」按鈕，即使在 GitHub Pages 線上版也能直接連線到你的 Mac 本機服務！
+          <p className="text-[11px] text-zinc-400">
+            若已在終端機啟動但線上 HTTPS 網頁仍被瀏覽器擋住（例如 Safari 阻擋混合內容），請直接改開本機同源網址（功能 100% 相同、免跨網域設定）：
+            <a
+              href="http://localhost:8765/"
+              className="ml-1.5 font-mono font-semibold text-emerald-400 underline hover:text-emerald-300"
+            >
+              http://localhost:8765/
+            </a>
           </p>
         </div>
       )}

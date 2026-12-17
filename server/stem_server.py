@@ -19,9 +19,11 @@ from typing import Dict, Optional
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 BASE_DIR = Path(__file__).resolve().parent
+DIST_DIR = BASE_DIR.parent / "dist"
 CACHE_DIR = BASE_DIR / "cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -352,11 +354,31 @@ def serve_stem(video_id: str, stem_name: str):
     )
 
 
+# Serve built RiffLab frontend directly on http://localhost:8765/ (same-origin, zero CORS/Mixed-Content issues!)
+if DIST_DIR.exists() and (DIST_DIR / "assets").exists():
+    app.mount(
+        "/assets",
+        StaticFiles(directory=str(DIST_DIR / "assets")),
+        name="assets",
+    )
+
+
+@app.get("/")
+def serve_frontend():
+    index_file = DIST_DIR / "index.html"
+    if index_file.exists():
+        return FileResponse(str(index_file), media_type="text/html")
+    return {
+        "ok": True,
+        "message": "RiffLab AI Stem Server is running. Run `npm run build` to serve the Web UI here.",
+    }
+
+
 if __name__ == "__main__":
     import uvicorn
 
     port = int(os.environ.get("PORT", "8765"))
     print(
-        f"🎸 RiffLab AI Stem Server running on http://127.0.0.1:{port} (model={MODEL_NAME}, device={TORCH_DEVICE})"
+        f"🎸 RiffLab AI Stem Server + Web UI running on http://localhost:{port} (model={MODEL_NAME}, device={TORCH_DEVICE})"
     )
     uvicorn.run(app, host="127.0.0.1", port=port)
