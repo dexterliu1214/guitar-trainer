@@ -196,6 +196,12 @@ export function StemMixerPanel({
               />
             </div>
           )}
+
+          {liveStream.sourceSuppressed === false && (
+            <div className="rounded-md border border-amber-500/50 bg-amber-500/15 px-2.5 py-1.5 text-[11px] text-amber-200">
+              ⚠️ 偵測到來源分頁原聲未被瀏覽器自動靜音（若剛剛選了「視窗」或「整個螢幕」會無法靜音原曲）。請按「停止即時分軌」重新選取，並確認彈窗切到 <strong>「Chrome 分頁」</strong> 頁籤選 YouTube 分頁！
+            </div>
+          )}
         </div>
       )}
 
@@ -421,6 +427,16 @@ export function StemMixerPanel({
                   {opt.label}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={stem.toggleMuteAll}
+                className="rounded-md bg-zinc-900 border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:border-rose-500/60 hover:text-rose-300 cursor-pointer"
+                title="一鍵全部靜音／恢復，用來快速確認聲音來自混音台而非其他分頁"
+              >
+                {STEM_ORDER.every((s) => stem.mixer[s].muted)
+                  ? '🔊 恢復全部'
+                  : '🔇 全軌靜音'}
+              </button>
             </div>
           </div>
 

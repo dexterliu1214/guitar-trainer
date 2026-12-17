@@ -66,6 +66,7 @@ export interface UseLiveTabStemStreamReturn {
   segmentsPlayed: number;
   lastInferMs: number;
   sourceLabel: string | null;
+  sourceSuppressed: boolean | null;
   error: string | null;
   startLiveStream: () => Promise<void>;
   stopLiveStream: () => void;
@@ -74,10 +75,10 @@ export interface UseLiveTabStemStreamReturn {
 function mixerToLevels(
   mixer: Record<StemName, StemChannelState>
 ): LiveStemChannelLevels {
-  const anySolo = STEM_ORDER.some((s) => mixer[s].solo);
+  const anySolo = STEM_ORDER.some((s) => mixer[s].solo && !mixer[s].muted);
   const val = (name: StemName) => {
     const ch = mixer[name];
-    const audible = anySolo ? ch.solo : !ch.muted;
+    const audible = !ch.muted && (!anySolo || ch.solo);
     return audible ? Math.max(0, Math.min(1, ch.volume)) : 0;
   };
   return {
@@ -94,7 +95,8 @@ function mixerToLevels(
  * and plays continuous real-time 4-stem separated audio directly in RiffLab!
  */
 export function useLiveTabStemStream(
-  mixer: Record<StemName, StemChannelState>
+  mixer: Record<StemName, StemChannelState>,
+  onBeforeStart?: () => void
 ): UseLiveTabStemStreamReturn {
   const [phase, setPhase] = useState<LiveStreamPhase>('idle');
   const [statusText, setStatusText] = useState('');
@@ -103,6 +105,9 @@ export function useLiveTabStemStream(
   const [segmentsPlayed, setSegmentsPlayed] = useState(0);
   const [lastInferMs, setLastInferMs] = useState(0);
   const [sourceLabel, setSourceLabel] = useState<string | null>(null);
+  const [sourceSuppressed, setSourceSuppressed] = useState<boolean | null>(
+    null
+  );
   const [error, setError] = useState<string | null>(null);
 
   const streamRef = useRef<MediaStream | null>(null);
@@ -150,6 +155,7 @@ export function useLiveTabStemStream(
     setStatusText('');
     setStatusPct(0);
     setSourceLabel(null);
+    setSourceSuppressed(null);
   }, []);
 
   useEffect(() => {
@@ -168,6 +174,15 @@ export function useLiveTabStemStream(
     }
 
     stopLiveStream();
+    onBeforeStart?.();
+
+    // Create & unlock AudioContext IMMEDIATELY inside user gesture!
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    const ctx = new AudioCtx({ sampleRate: 44100 });
+    ctxRef.current = ctx;
 
     // 1. Call getDisplayMedia immediately inside click gesture, excluding RiffLab itself
     //    so suppressLocalAudioPlayback mutes ONLY the YouTube/Music tab, NOT RiffLab!
@@ -186,6 +201,8 @@ export function useLiveTabStemStream(
       };
       stream = await navigator.mediaDevices.getDisplayMedia(displayOpts);
     } catch (err) {
+      void ctx.close();
+      ctxRef.current = null;
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes('NotAllowed') && !msg.includes('cancel')) {
         setError(`無法啟動即時串流分軌：${msg}`);
@@ -196,11 +213,26 @@ export function useLiveTabStemStream(
     const audioTracks = stream.getAudioTracks();
     if (audioTracks.length === 0) {
       stream.getTracks().forEach((t) => t.stop());
+      void ctx.close();
+      ctxRef.current = null;
       setError(
         '未取得分頁音訊！請在彈窗切到「Chrome 分頁」，選取你的 YouTube 音樂分頁並確認開啟「分享分頁音訊」。'
       );
       return;
     }
+
+    // Check whether Chrome actually silenced the captured tab (requires picking a Tab, not Window/Screen)
+    const audioSettings = audioTracks[0].getSettings() as MediaTrackSettings & {
+      suppressLocalAudioPlayback?: boolean;
+    };
+    const videoSettings = stream.getVideoTracks()[0]?.getSettings() as
+      | (MediaTrackSettings & { displaySurface?: string })
+      | undefined;
+    const suppressed =
+      audioSettings.suppressLocalAudioPlayback === true ||
+      (audioSettings.suppressLocalAudioPlayback === undefined &&
+        videoSettings?.displaySurface === 'browser');
+    setSourceSuppressed(suppressed);
 
     streamRef.current = stream;
     const label =
@@ -223,15 +255,11 @@ export function useLiveTabStemStream(
         setStatusPct(pct);
       });
 
-      if (!streamRef.current) return;
+      if (!streamRef.current || !ctxRef.current) return;
 
-      // 3. Wire 44.1kHz stereo AudioContext + PCM Tap -> LiveStreamingDemucsPlayer
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      const ctx = new AudioCtx({ sampleRate: 44100 });
-      ctxRef.current = ctx;
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
 
       const blob = new Blob([LIVE_PCM_WORKLET], {
         type: 'application/javascript',
@@ -316,6 +344,7 @@ export function useLiveTabStemStream(
     segmentsPlayed,
     lastInferMs,
     sourceLabel,
+    sourceSuppressed,
     error,
     startLiveStream,
     stopLiveStream,

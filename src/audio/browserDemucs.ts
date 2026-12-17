@@ -734,16 +734,22 @@ export class LiveStreamingDemucsPlayer {
       playCtx.createGain(), // 2: other (guitar)
       playCtx.createGain(), // 3: vocals
     ];
+    this.gainNodes[0].gain.value = initialLevels.drums;
+    this.gainNodes[1].gain.value = initialLevels.bass;
+    this.gainNodes[2].gain.value = initialLevels.other;
+    this.gainNodes[3].gain.value = initialLevels.vocals;
     this.gainNodes.forEach((g) => g.connect(playCtx.destination));
-    this.setLevels(initialLevels);
   }
 
   setLevels(levels: LiveStemChannelLevels): void {
     const now = this.playCtx.currentTime;
-    this.gainNodes[0].gain.setTargetAtTime(levels.drums, now, 0.015);
-    this.gainNodes[1].gain.setTargetAtTime(levels.bass, now, 0.015);
-    this.gainNodes[2].gain.setTargetAtTime(levels.other, now, 0.015);
-    this.gainNodes[3].gain.setTargetAtTime(levels.vocals, now, 0.015);
+    const targets = [levels.drums, levels.bass, levels.other, levels.vocals];
+    targets.forEach((target, idx) => {
+      const param = this.gainNodes[idx].gain;
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(param.value, now);
+      param.linearRampToValueAtTime(target, now + 0.015);
+    });
   }
 
   pushStereoPcm(left: Float32Array, right: Float32Array): void {

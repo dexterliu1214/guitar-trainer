@@ -199,7 +199,11 @@ export default function App() {
 
   const player = useYouTubePlayer(videoId, handleYouTubeTick);
   const stem = useStemPlayer(handleStemTick);
-  const liveStream = useLiveTabStemStream(stem.mixer);
+  const liveStream = useLiveTabStemStream(stem.mixer, () => {
+    // Pause embedded YouTube player so its audio never overlaps with the live-streamed external tab
+    player.pause();
+    stem.pause();
+  });
 
   const handleStartTabCapture = useCallback(() => {
     if (!videoId) return;

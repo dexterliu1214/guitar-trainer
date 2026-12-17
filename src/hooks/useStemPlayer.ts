@@ -64,6 +64,7 @@ export interface UseStemPlayerReturn {
   toggleStemMute: (stem: StemName) => void;
   toggleStemSolo: (stem: StemName) => void;
   setGuitarQuickLevel: (mode: 'mute' | 'quiet' | 'full') => void;
+  toggleMuteAll: () => void;
   isPlaying: boolean;
   currentTime: number;
   duration: number;
@@ -140,12 +141,15 @@ export function useStemPlayer(
 
   const applyMixerVolumes = useCallback(
     (nextMixer: Record<StemName, StemChannelState>) => {
-      const anySolo = STEM_ORDER.some((s) => nextMixer[s].solo);
+      const anySolo = STEM_ORDER.some(
+        (s) => nextMixer[s].solo && !nextMixer[s].muted
+      );
       for (const name of STEM_ORDER) {
         const el = audioMapRef.current[name];
         if (!el) continue;
         const ch = nextMixer[name];
-        const audible = anySolo ? ch.solo : !ch.muted;
+        const audible = !ch.muted && (!anySolo || ch.solo);
+        el.muted = !audible;
         el.volume = audible ? Math.max(0, Math.min(1, ch.volume)) : 0;
       }
     },
@@ -395,17 +399,46 @@ export function useStemPlayer(
   }, []);
 
   const toggleStemMute = useCallback((stem: StemName) => {
-    setMixer((prev) => ({
-      ...prev,
-      [stem]: { ...prev[stem], muted: !prev[stem].muted },
-    }));
+    setMixer((prev) => {
+      const nextMuted = !prev[stem].muted;
+      return {
+        ...prev,
+        [stem]: {
+          ...prev[stem],
+          muted: nextMuted,
+          solo: nextMuted ? false : prev[stem].solo,
+        },
+      };
+    });
   }, []);
 
   const toggleStemSolo = useCallback((stem: StemName) => {
-    setMixer((prev) => ({
-      ...prev,
-      [stem]: { ...prev[stem], solo: !prev[stem].solo },
-    }));
+    setMixer((prev) => {
+      const nextSolo = !prev[stem].solo;
+      return {
+        ...prev,
+        [stem]: {
+          ...prev[stem],
+          solo: nextSolo,
+          muted: nextSolo ? false : prev[stem].muted,
+        },
+      };
+    });
+  }, []);
+
+  const toggleMuteAll = useCallback(() => {
+    setMixer((prev) => {
+      const allMuted = STEM_ORDER.every((s) => prev[s].muted);
+      const next = { ...prev };
+      for (const s of STEM_ORDER) {
+        next[s] = {
+          ...prev[s],
+          muted: !allMuted,
+          solo: false,
+        };
+      }
+      return next;
+    });
   }, []);
 
   const setGuitarQuickLevel = useCallback(
@@ -442,6 +475,7 @@ export function useStemPlayer(
     toggleStemMute,
     toggleStemSolo,
     setGuitarQuickLevel,
+    toggleMuteAll,
     isPlaying,
     currentTime,
     duration,
