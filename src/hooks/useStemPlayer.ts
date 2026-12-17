@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DemucsSeparationResult } from 'demucs-web';
+import type { BrowserSeparationOutput } from '../audio/browserDemucs';
 
 export type StemName = 'other' | 'vocals' | 'drums' | 'bass';
 
@@ -55,6 +56,7 @@ export interface UseStemPlayerReturn {
   stemModeActive: boolean;
   setStemModeActive: (active: boolean) => void;
   separateLocalFile: (file: File) => Promise<void>;
+  loadSeparatedOutput: (output: BrowserSeparationOutput, label: string) => void;
   exportBackingTrackWav: () => void;
   clearStems: () => void;
   mixer: Record<StemName, StemChannelState>;
@@ -247,6 +249,23 @@ export function useStemPlayer(
     [cleanupAudioElements, mountStemUrls]
   );
 
+  const loadSeparatedOutput = useCallback(
+    (output: BrowserSeparationOutput, label: string) => {
+      cleanupAudioElements();
+      setLoadedFileName(label);
+      setJobError(null);
+      setAccelerator(output.backend);
+      rawResultRef.current = output.rawResult;
+      mountStemUrls(output.stems, output.duration);
+      setJobStatus('ready');
+      setProgressPct(100);
+      setProgressText(
+        `純瀏覽器 ${output.backend.toUpperCase()} 邊播邊拆完成！已預設靜音「吉他 / 和聲」軌。`
+      );
+    },
+    [cleanupAudioElements, mountStemUrls]
+  );
+
   const exportBackingTrackWav = useCallback(() => {
     const raw = rawResultRef.current;
     if (!raw) return;
@@ -415,6 +434,7 @@ export function useStemPlayer(
     stemModeActive,
     setStemModeActive,
     separateLocalFile,
+    loadSeparatedOutput,
     exportBackingTrackWav,
     clearStems,
     mixer,

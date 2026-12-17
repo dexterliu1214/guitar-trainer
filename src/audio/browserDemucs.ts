@@ -2,17 +2,38 @@ import * as ort from 'onnxruntime-web';
 import {
   CONSTANTS,
   DemucsProcessor,
+  prepareModelInput,
+  standaloneIspec,
+  standaloneMask,
   type DemucsSeparationResult,
+  type DemucsTrackData,
 } from 'demucs-web';
 
 const MODEL_CACHE_NAME = 'rifflab-demucs-onnx-v1';
 const ORT_WASM_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
 
 let cachedProcessor: DemucsProcessor | null = null;
+let cachedSession: ort.InferenceSession | null = null;
 let cachedBackend: 'webgpu' | 'wasm' = 'wasm';
 
 export interface BrowserSeparationCallbacks {
-  onStatus: (phase: 'model' | 'decode' | 'separate' | 'encode', text: string, pct: number) => void;
+  onStatus: (
+    phase: 'model' | 'decode' | 'separate' | 'encode',
+    text: string,
+    pct: number
+  ) => void;
+}
+
+export interface BrowserSeparationOutput {
+  backend: 'webgpu' | 'wasm';
+  duration: number;
+  stems: {
+    other: string;
+    vocals: string;
+    drums: string;
+    bass: string;
+  };
+  rawResult: DemucsSeparationResult;
 }
 
 /**
@@ -41,7 +62,7 @@ export function encodeStereoWavBlob(
   writeStr(8, 'WAVE');
   writeStr(12, 'fmt ');
   view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
+  view.setUint16(20, 1, true);
   view.setUint16(22, numChannels, true);
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * numChannels * bytesPerSample, true);
@@ -62,9 +83,6 @@ export function encodeStereoWavBlob(
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
-/**
- * Decodes any user-dropped audio file (MP3/WAV/M4A/FLAC) and resamples cleanly to 44.1kHz stereo.
- */
 async function decodeAndResampleTo44100(file: File): Promise<{
   left: Float32Array;
   right: Float32Array;
@@ -101,10 +119,6 @@ async function decodeAndResampleTo44100(file: File): Promise<{
   return { left, right, duration: rendered.duration };
 }
 
-/**
- * Fetches the HTDemucs ONNX model (~172MB) with persistent Browser Cache API storage
- * so users only download it once!
- */
 async function fetchModelWithCache(
   url: string,
   onProgress: (loaded: number, total: number) => void
@@ -117,7 +131,7 @@ async function fetchModelWithCache(
         return await cached.arrayBuffer();
       }
     } catch {
-      // Cache API unavailable; fall through to direct fetch
+      // Cache API unavailable
     }
   }
 
@@ -189,76 +203,192 @@ export async function detectBrowserAccelerator(): Promise<'webgpu' | 'wasm'> {
 }
 
 /**
- * Runs pure client-side HTDemucs 4-stem separation (drums, bass, other/guitar, vocals)
- * completely inside the browser via WebGPU / WASM — zero backend server required!
+ * Ensures the HTDemucs ONNX session is loaded & cached in memory (singleton).
  */
-export async function separateAudioInBrowser(
-  file: File,
-  callbacks: BrowserSeparationCallbacks
+export async function ensureDemucsLoaded(
+  onStatus: BrowserSeparationCallbacks['onStatus']
 ): Promise<{
+  processor: DemucsProcessor;
+  session: ort.InferenceSession;
   backend: 'webgpu' | 'wasm';
-  duration: number;
-  stems: {
-    other: string;
-    vocals: string;
-    drums: string;
-    bass: string;
-  };
-  rawResult: DemucsSeparationResult;
 }> {
-  // Configure ONNX Runtime Web to work cleanly on GitHub Pages without requiring COOP/COEP
   ort.env.wasm.wasmPaths = ORT_WASM_CDN;
   ort.env.wasm.numThreads = window.crossOriginIsolated
     ? Math.min(4, navigator.hardwareConcurrency || 4)
     : 1;
 
-  if (!cachedProcessor) {
-    cachedBackend = await detectBrowserAccelerator();
-    callbacks.onStatus(
-      'model',
-      `正在載入 HTDemucs AI 模型（首次約 172MB，之後本機快取秒開 · 引擎：${cachedBackend.toUpperCase()}）…`,
-      2
-    );
-
-    const modelBuffer = await fetchModelWithCache(
-      CONSTANTS.DEFAULT_MODEL_URL,
-      (loaded, total) => {
-        const pct = Math.min(99, Math.round((loaded / total) * 100));
-        const loadedMb = (loaded / 1024 / 1024).toFixed(1);
-        const totalMb = (total / 1024 / 1024).toFixed(1);
-        callbacks.onStatus(
-          'model',
-          `正在下載 HTDemucs 模型到瀏覽器快取：${loadedMb} / ${totalMb} MB (${pct}%)`,
-          pct
-        );
-      }
-    );
-
-    callbacks.onStatus(
-      'model',
-      `正在初始化 ${cachedBackend.toUpperCase()} 推論引擎…`,
-      98
-    );
-
-    const processor = new DemucsProcessor({
-      ort,
-      sessionOptions: {
-        executionProviders:
-          cachedBackend === 'webgpu' ? ['webgpu', 'wasm'] : ['wasm'],
-        enableCpuMemArena: false,
-        enableMemPattern: false,
-      },
-    });
-    await processor.loadModel(modelBuffer);
-    cachedProcessor = processor;
+  if (cachedProcessor && cachedSession) {
+    return {
+      processor: cachedProcessor,
+      session: cachedSession,
+      backend: cachedBackend,
+    };
   }
 
-  // Decode & resample audio file to 44.1kHz stereo
+  cachedBackend = await detectBrowserAccelerator();
+  onStatus(
+    'model',
+    `正在載入 HTDemucs AI 模型（首次約 172MB，之後本機快取秒開 · 引擎：${cachedBackend.toUpperCase()}）…`,
+    2
+  );
+
+  const modelBuffer = await fetchModelWithCache(
+    CONSTANTS.DEFAULT_MODEL_URL,
+    (loaded, total) => {
+      const pct = Math.min(99, Math.round((loaded / total) * 100));
+      const loadedMb = (loaded / 1024 / 1024).toFixed(1);
+      const totalMb = (total / 1024 / 1024).toFixed(1);
+      onStatus(
+        'model',
+        `正在下載 HTDemucs 模型到瀏覽器快取：${loadedMb} / ${totalMb} MB (${pct}%)`,
+        pct
+      );
+    }
+  );
+
+  onStatus(
+    'model',
+    `正在初始化 ${cachedBackend.toUpperCase()} 推論引擎…`,
+    98
+  );
+
+  const processor = new DemucsProcessor({
+    ort,
+    sessionOptions: {
+      executionProviders:
+        cachedBackend === 'webgpu' ? ['webgpu', 'wasm'] : ['wasm'],
+      enableCpuMemArena: false,
+      enableMemPattern: false,
+    },
+  });
+
+  const session = (await processor.loadModel(
+    modelBuffer
+  )) as ort.InferenceSession;
+  cachedProcessor = processor;
+  cachedSession = session;
+
+  return { processor, session, backend: cachedBackend };
+}
+
+/**
+ * Runs a single 7.8s HTDemucs segment (343980 samples at 44.1kHz).
+ * Returns 4 stereo tracks: [drums, bass, other, vocals].
+ */
+async function inferSingleSegment(
+  session: ort.InferenceSession,
+  segLeft: Float32Array,
+  segRight: Float32Array
+): Promise<[DemucsTrackData, DemucsTrackData, DemucsTrackData, DemucsTrackData]> {
+  const { TRAINING_SAMPLES, MODEL_SPEC_BINS, MODEL_SPEC_FRAMES } = CONSTANTS;
+  const input = prepareModelInput(segLeft, segRight);
+
+  const waveformTensor = new ort.Tensor('float32', input.waveform, [
+    1,
+    2,
+    TRAINING_SAMPLES,
+  ]);
+  const magSpecTensor = new ort.Tensor('float32', input.magSpec, [
+    1,
+    4,
+    MODEL_SPEC_BINS,
+    MODEL_SPEC_FRAMES,
+  ]);
+
+  const feeds: Record<string, ort.Tensor> = {};
+  feeds[session.inputNames[0]] = waveformTensor;
+  if (session.inputNames.length > 1) {
+    feeds[session.inputNames[1]] = magSpecTensor;
+  }
+
+  const inferResults = await session.run(feeds);
+
+  let timeData: Float32Array | null = null;
+  let timeShape: readonly number[] | null = null;
+  let freqData: Float32Array | null = null;
+
+  for (const name of session.outputNames) {
+    const tensor = inferResults[name];
+    if (tensor.dims.length === 4 && tensor.dims[2] === 2) {
+      timeData = tensor.data as Float32Array;
+      timeShape = tensor.dims;
+    } else if (tensor.dims.length === 5 && tensor.dims[2] === 4) {
+      freqData = tensor.data as Float32Array;
+    }
+  }
+
+  if (!timeData || !timeShape) {
+    throw new Error('找不到 Demucs 時域輸出張量');
+  }
+
+  const numChannels = timeShape[2];
+  const samples = timeShape[3];
+  const trackSpecs = freqData ? standaloneMask(freqData) : null;
+  const outTracks: DemucsTrackData[] = [];
+
+  for (let t = 0; t < 4; t++) {
+    const freqOut = trackSpecs
+      ? standaloneIspec(trackSpecs[t], TRAINING_SAMPLES)
+      : null;
+    const left = new Float32Array(samples);
+    const right = new Float32Array(samples);
+    for (let i = 0; i < samples; i++) {
+      const tl = timeData[t * numChannels * samples + 0 * samples + i];
+      const tr = timeData[t * numChannels * samples + 1 * samples + i];
+      left[i] = freqOut ? tl + (freqOut.left[i] || 0) : tl;
+      right[i] = freqOut ? tr + (freqOut.right[i] || 0) : tr;
+    }
+    outTracks.push({ left, right });
+  }
+
+  return outTracks as [
+    DemucsTrackData,
+    DemucsTrackData,
+    DemucsTrackData,
+    DemucsTrackData,
+  ];
+}
+
+function packageResultToBlobs(
+  result: DemucsSeparationResult,
+  duration: number,
+  backend: 'webgpu' | 'wasm',
+  sampleRate = CONSTANTS.SAMPLE_RATE
+): BrowserSeparationOutput {
+  return {
+    backend,
+    duration,
+    stems: {
+      other: URL.createObjectURL(
+        encodeStereoWavBlob(result.other.left, result.other.right, sampleRate)
+      ),
+      vocals: URL.createObjectURL(
+        encodeStereoWavBlob(result.vocals.left, result.vocals.right, sampleRate)
+      ),
+      drums: URL.createObjectURL(
+        encodeStereoWavBlob(result.drums.left, result.drums.right, sampleRate)
+      ),
+      bass: URL.createObjectURL(
+        encodeStereoWavBlob(result.bass.left, result.bass.right, sampleRate)
+      ),
+    },
+    rawResult: result,
+  };
+}
+
+/**
+ * Standard file-based pure-browser separation (for dropped MP3 / WAV / M4A files).
+ */
+export async function separateAudioInBrowser(
+  file: File,
+  callbacks: BrowserSeparationCallbacks
+): Promise<BrowserSeparationOutput> {
+  const { processor, backend } = await ensureDemucsLoaded(callbacks.onStatus);
+
   callbacks.onStatus('decode', '正在解碼並重取樣音檔（44.1 kHz 立體聲）…', 10);
   const { left, right, duration } = await decodeAndResampleTo44100(file);
 
-  // Hook live segment progress
-  const processorWithProgress = cachedProcessor as unknown as {
+  const processorWithProgress = processor as unknown as {
     onProgress: (info: {
       progress: number;
       currentSegment: number;
@@ -273,41 +403,260 @@ export async function separateAudioInBrowser(
     const pct = Math.max(1, Math.min(99, Math.round(progress * 100)));
     callbacks.onStatus(
       'separate',
-      `純瀏覽器 ${cachedBackend.toUpperCase()} AI 分軌中：第 ${currentSegment}/${totalSegments} 段 (${pct}%)`,
+      `純瀏覽器 ${backend.toUpperCase()} AI 分軌中：第 ${currentSegment}/${totalSegments} 段 (${pct}%)`,
       pct
     );
   };
 
   callbacks.onStatus(
     'separate',
-    `開始純瀏覽器 ${cachedBackend.toUpperCase()} AI 分軌…`,
+    `開始純瀏覽器 ${backend.toUpperCase()} AI 分軌…`,
     1
   );
-  const result = await cachedProcessor.separate(left, right);
+  const result = await processor.separate(left, right);
 
   callbacks.onStatus('encode', '正在封裝 4 軌音檔到瀏覽器混音台…', 96);
-  const otherUrl = URL.createObjectURL(
-    encodeStereoWavBlob(result.other.left, result.other.right)
-  );
-  const vocalsUrl = URL.createObjectURL(
-    encodeStereoWavBlob(result.vocals.left, result.vocals.right)
-  );
-  const drumsUrl = URL.createObjectURL(
-    encodeStereoWavBlob(result.drums.left, result.drums.right)
-  );
-  const bassUrl = URL.createObjectURL(
-    encodeStereoWavBlob(result.bass.left, result.bass.right)
+  return packageResultToBlobs(result, duration, backend);
+}
+
+interface CompletedSegment {
+  start: number;
+  length: number;
+  tracks: [DemucsTrackData, DemucsTrackData, DemucsTrackData, DemucsTrackData];
+}
+
+/**
+ * Streaming Chunked Demucs Session ("邊播邊拆" engine!):
+ * Accepts live stereo PCM chunks while YouTube is playing and separates each
+ * 7.8s window in the background via WebGPU/WASM so finalizing takes ~1-2s!
+ */
+export class StreamingDemucsSession {
+  private session: ort.InferenceSession;
+  private backend: 'webgpu' | 'wasm';
+  private sampleRate: number;
+  private onSegmentDone: (segmentsDone: number, separatedSec: number) => void;
+
+  private rawLeftChunks: Float32Array[] = [];
+  private rawRightChunks: Float32Array[] = [];
+  private capturedSamples = 0;
+
+  private nextSegmentStart = 0;
+  private inferBusy = false;
+  private activeInferPromise: Promise<void> | null = null;
+  private completedSegments: CompletedSegment[] = [];
+  private aborted = false;
+
+  private readonly trainingSamples = CONSTANTS.TRAINING_SAMPLES;
+  private readonly stride = Math.floor(
+    CONSTANTS.TRAINING_SAMPLES * (1 - CONSTANTS.SEGMENT_OVERLAP)
   );
 
-  return {
-    backend: cachedBackend,
-    duration,
-    stems: {
-      other: otherUrl,
-      vocals: vocalsUrl,
-      drums: drumsUrl,
-      bass: bassUrl,
-    },
-    rawResult: result,
-  };
+  constructor(
+    session: ort.InferenceSession,
+    backend: 'webgpu' | 'wasm',
+    sampleRate: number,
+    onSegmentDone: (segmentsDone: number, separatedSec: number) => void
+  ) {
+    this.session = session;
+    this.backend = backend;
+    this.sampleRate = sampleRate;
+    this.onSegmentDone = onSegmentDone;
+  }
+
+  pushStereoPcm(left: Float32Array, right: Float32Array): void {
+    if (this.aborted) return;
+    this.rawLeftChunks.push(left);
+    this.rawRightChunks.push(right);
+    this.capturedSamples += left.length;
+
+    // Trigger background separation the instant a full 7.8s segment is ready!
+    if (
+      !this.inferBusy &&
+      this.nextSegmentStart + this.trainingSamples <= this.capturedSamples
+    ) {
+      this.drainReadySegments();
+    }
+  }
+
+  private extractSlice(start: number, length: number): {
+    left: Float32Array;
+    right: Float32Array;
+  } {
+    const left = new Float32Array(this.trainingSamples);
+    const right = new Float32Array(this.trainingSamples);
+
+    const end = Math.min(start + length, this.capturedSamples);
+    let cursor = 0;
+    for (let c = 0; c < this.rawLeftChunks.length; c++) {
+      const chunkL = this.rawLeftChunks[c];
+      const chunkR = this.rawRightChunks[c];
+      const chunkEnd = cursor + chunkL.length;
+
+      if (chunkEnd > start && cursor < end) {
+        const srcStart = Math.max(0, start - cursor);
+        const srcEnd = Math.min(chunkL.length, end - cursor);
+        const dstOffset = cursor + srcStart - start;
+        left.set(chunkL.subarray(srcStart, srcEnd), dstOffset);
+        right.set(chunkR.subarray(srcStart, srcEnd), dstOffset);
+      }
+
+      cursor = chunkEnd;
+      if (cursor >= end) break;
+    }
+
+    return { left, right };
+  }
+
+  private drainReadySegments(): void {
+    if (this.inferBusy || this.aborted) return;
+    this.inferBusy = true;
+
+    this.activeInferPromise = (async () => {
+      try {
+        while (
+          !this.aborted &&
+          this.nextSegmentStart + this.trainingSamples <= this.capturedSamples
+        ) {
+          const segStart = this.nextSegmentStart;
+          const { left, right } = this.extractSlice(
+            segStart,
+            this.trainingSamples
+          );
+          const tracks = await inferSingleSegment(this.session, left, right);
+          if (this.aborted) break;
+
+          this.completedSegments.push({
+            start: segStart,
+            length: this.trainingSamples,
+            tracks,
+          });
+          this.nextSegmentStart += this.stride;
+          const separatedSec = Math.min(
+            this.capturedSamples / this.sampleRate,
+            (segStart + this.trainingSamples) / this.sampleRate
+          );
+          this.onSegmentDone(this.completedSegments.length, separatedSec);
+        }
+      } finally {
+        this.inferBusy = false;
+      }
+    })();
+  }
+
+  abort(): void {
+    this.aborted = true;
+    this.rawLeftChunks = [];
+    this.rawRightChunks = [];
+    this.completedSegments = [];
+  }
+
+  /**
+   * Stops accepting audio, finishes only the remaining tail segment(s),
+   * overlap-adds all segments smoothly, and returns ready-to-play WAV stem URLs.
+   */
+  async finalize(
+    onStatus: BrowserSeparationCallbacks['onStatus']
+  ): Promise<BrowserSeparationOutput> {
+    if (this.activeInferPromise) {
+      onStatus('separate', '正在等待最後一段背景 AI 運算完成…', 75);
+      await this.activeInferPromise;
+    }
+
+    const totalSamples = this.capturedSamples;
+    if (totalSamples < this.sampleRate * 0.5) {
+      throw new Error('錄製時間太短（需至少 1 秒以上），請再試一次。');
+    }
+
+    // Separate any remaining tail segment(s)
+    const remainingStarts: number[] = [];
+    let s = this.nextSegmentStart;
+    while (s < totalSamples) {
+      remainingStarts.push(s);
+      if (s + this.trainingSamples >= totalSamples) break;
+      s += this.stride;
+    }
+
+    for (let idx = 0; idx < remainingStarts.length; idx++) {
+      const segStart = remainingStarts[idx];
+      const segLen = Math.min(this.trainingSamples, totalSamples - segStart);
+      const pct = Math.round(
+        75 + ((idx + 1) / Math.max(1, remainingStarts.length)) * 20
+      );
+      onStatus(
+        'separate',
+        `收尾處理最後第 ${idx + 1}/${remainingStarts.length} 段（前面皆已在播放時拆完！）…`,
+        pct
+      );
+
+      const { left, right } = this.extractSlice(segStart, segLen);
+      const tracks = await inferSingleSegment(this.session, left, right);
+      this.completedSegments.push({
+        start: segStart,
+        length: segLen,
+        tracks,
+      });
+    }
+
+    // Overlap-add stitch across all segments
+    onStatus('encode', '正在無縫拼接 4 軌音檔…', 97);
+    const outputs: [
+      DemucsTrackData,
+      DemucsTrackData,
+      DemucsTrackData,
+      DemucsTrackData,
+    ] = [
+      { left: new Float32Array(totalSamples), right: new Float32Array(totalSamples) },
+      { left: new Float32Array(totalSamples), right: new Float32Array(totalSamples) },
+      { left: new Float32Array(totalSamples), right: new Float32Array(totalSamples) },
+      { left: new Float32Array(totalSamples), right: new Float32Array(totalSamples) },
+    ];
+    const weights = new Float32Array(totalSamples);
+
+    for (const seg of this.completedSegments) {
+      const segLen = seg.length;
+      const win = new Float32Array(segLen);
+      for (let i = 0; i < segLen; i++) {
+        const fadeIn = Math.min(i / (this.stride * 0.5), 1);
+        const fadeOut = Math.min((segLen - i) / (this.stride * 0.5), 1);
+        win[i] = Math.min(fadeIn, fadeOut);
+      }
+
+      for (let t = 0; t < 4; t++) {
+        const dstL = outputs[t].left;
+        const dstR = outputs[t].right;
+        const srcL = seg.tracks[t].left;
+        const srcR = seg.tracks[t].right;
+        for (let i = 0; i < segLen && seg.start + i < totalSamples; i++) {
+          const w = win[i];
+          dstL[seg.start + i] += srcL[i] * w;
+          dstR[seg.start + i] += srcR[i] * w;
+        }
+      }
+
+      for (let i = 0; i < segLen && seg.start + i < totalSamples; i++) {
+        weights[seg.start + i] += win[i];
+      }
+    }
+
+    for (let t = 0; t < 4; t++) {
+      const dstL = outputs[t].left;
+      const dstR = outputs[t].right;
+      for (let i = 0; i < totalSamples; i++) {
+        if (weights[i] > 0) {
+          dstL[i] /= weights[i];
+          dstR[i] /= weights[i];
+        }
+      }
+    }
+
+    const result: DemucsSeparationResult = {
+      drums: outputs[0],
+      bass: outputs[1],
+      other: outputs[2],
+      vocals: outputs[3],
+    };
+
+    const duration = totalSamples / this.sampleRate;
+    return packageResultToBlobs(result, duration, this.backend, this.sampleRate);
+  }
 }

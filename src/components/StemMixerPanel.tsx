@@ -7,37 +7,50 @@ import {
   Volume2,
   AlertCircle,
   Layers,
-  Check,
-  Copy,
   ExternalLink,
   Cpu,
   Trash2,
   Search,
-  Terminal,
+  Radio,
+  Square,
+  X,
 } from 'lucide-react';
 import {
   STEM_LABELS,
   STEM_ORDER,
   type UseStemPlayerReturn,
 } from '../hooks/useStemPlayer';
+import type { UseTabAudioCaptureReturn } from '../hooks/useTabAudioCapture';
+import { formatTimeShort } from '../utils/youtube';
 
 interface StemMixerPanelProps {
   videoId: string | null;
   videoTitle: string;
+  hasLoopRange: boolean;
+  loopStart: number | null;
+  loopEnd: number | null;
   stem: UseStemPlayerReturn;
+  tabCapture: UseTabAudioCaptureReturn;
+  onStartTabCapture: () => void;
 }
 
 export function StemMixerPanel({
   videoId,
   videoTitle,
+  hasLoopRange,
+  loopStart,
+  loopEnd,
   stem,
+  tabCapture,
+  onStartTabCapture,
 }: StemMixerPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [copiedYtDlp, setCopiedYtDlp] = useState(false);
 
-  const isWorking =
+  const isFileWorking =
     stem.jobStatus === 'loading-model' || stem.jobStatus === 'separating';
+  const isCaptureActive = tabCapture.phase !== 'idle';
+  const isBusy = isFileWorking || isCaptureActive;
   const hasStems = stem.availableStems.length > 0;
 
   const guitarState = stem.mixer.other;
@@ -46,18 +59,6 @@ export function StemMixerPanel({
     : guitarState.volume <= 0.4
       ? 'quiet'
       : 'full';
-
-  const youtubeUrl = videoId
-    ? `https://www.youtube.com/watch?v=${videoId}`
-    : null;
-
-  const handleCopyYtDlp = () => {
-    if (!youtubeUrl) return;
-    const cmd = `yt-dlp -x --audio-format mp3 -o "$HOME/Downloads/%(title)s.%(ext)s" "${youtubeUrl}"`;
-    void navigator.clipboard?.writeText(cmd);
-    setCopiedYtDlp(true);
-    window.setTimeout(() => setCopiedYtDlp(false), 2500);
-  };
 
   const guitarlessSearchUrl = videoTitle
     ? `https://www.youtube.com/results?search_query=${encodeURIComponent(`${videoTitle} guitar backing track no guitar`)}`
@@ -76,7 +77,7 @@ export function StemMixerPanel({
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 text-xs font-bold text-zinc-100">
             <Layers className="h-3.5 w-3.5 text-amber-400" />
-            <span>純瀏覽器 AI 拆軌混音台（免後端 Server）</span>
+            <span>純瀏覽器 AI 拆軌混音台（免後端・免終端機）</span>
           </div>
 
           <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
@@ -85,13 +86,12 @@ export function StemMixerPanel({
           </span>
 
           {stem.loadedFileName && (
-            <span className="truncate max-w-[200px] rounded bg-zinc-900 border border-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300">
+            <span className="truncate max-w-[220px] rounded bg-zinc-900 border border-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300">
               {stem.loadedFileName}
             </span>
           )}
         </div>
 
-        {/* Mode Switch when stems loaded alongside YouTube */}
         <div className="flex items-center gap-1.5">
           {hasStems && videoId && (
             <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">
@@ -115,7 +115,7 @@ export function StemMixerPanel({
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                📺 原始 YouTube 音訊
+                📺 原始 YouTube
               </button>
             </div>
           )}
@@ -126,7 +126,7 @@ export function StemMixerPanel({
                 type="button"
                 onClick={stem.exportBackingTrackWav}
                 className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-cyan-300 hover:border-cyan-500/60 cursor-pointer"
-                title="將目前混音比例（例如無吉他伴奏）匯出為 WAV 存到電腦"
+                title="將目前混音（例如無吉他伴奏）存成 WAV 音檔，之後直接拖入秒播"
               >
                 <Download className="h-3 w-3" />
                 匯出伴奏 WAV
@@ -135,7 +135,7 @@ export function StemMixerPanel({
                 type="button"
                 onClick={stem.clearStems}
                 className="rounded-lg border border-zinc-800 bg-zinc-900 p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
-                title="移除已載入音軌"
+                title="清除已拆軌音檔"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -144,44 +144,120 @@ export function StemMixerPanel({
         </div>
       </div>
 
-      {/* Step 1 Helper: Download YouTube MP3 Shortcut + Step 2: Drop MP3 for In-Browser WASM/WebGPU AI Separation */}
-      {!hasStems && !isWorking && (
+      {/* LIVE STREAMING CAPTURE BAR ("邊播邊拆" in action!) */}
+      {tabCapture.phase === 'capturing' && (
+        <div className="rounded-lg border border-rose-500/50 bg-rose-950/35 p-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-rose-200">
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500" />
+              </span>
+              <span>邊播邊拆中：{formatTimeShort(tabCapture.elapsedSec)}</span>
+              <span className="rounded-full bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                背景已即時拆完 {tabCapture.segmentsDone} 段
+                {tabCapture.separatedSec > 0
+                  ? `（約 ${tabCapture.separatedSec}s）`
+                  : '（累積前 8 秒中…）'}
+              </span>
+            </div>
+            <p className="text-[11px] text-zinc-300">
+              {hasLoopRange && loopEnd !== null
+                ? `播放到 B 點 (${formatTimeShort(loopEnd)}) 會自動停止並立即開練；或隨時按右側按鈕提前結束。`
+                : '讓想練的副歌或 Solo 播完後按「停止並立即開練」，前面播過的段落都已在背景拆好！'}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void tabCapture.stopAndFinalize()}
+              className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-400 shadow-md shadow-amber-500/20 cursor-pointer"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+              停止並立即開練
+            </button>
+            <button
+              type="button"
+              onClick={tabCapture.cancelCapture}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+              title="取消錄製"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Model Loading / Finalizing / File Separation Progress Bar */}
+      {(isFileWorking ||
+        tabCapture.phase === 'loading-model' ||
+        tabCapture.phase === 'finalizing') && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs text-amber-200">
+            <div className="flex items-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin shrink-0 text-amber-400" />
+              <span>
+                {isFileWorking ? stem.progressText : tabCapture.statusText}
+              </span>
+            </div>
+            <span className="font-mono font-bold text-amber-300 shrink-0">
+              {isFileWorking ? stem.progressPct : tabCapture.statusPct}%
+            </span>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-950 border border-amber-500/20">
+            <div
+              className="h-full bg-gradient-to-r from-amber-500 to-orange-400 transition-all duration-200"
+              style={{
+                width: `${Math.max(
+                  3,
+                  isFileWorking ? stem.progressPct : tabCapture.statusPct
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* IDLE ACTION CARDS: 1-Click Streaming Tab Capture + MP3 Dropzone */}
+      {!hasStems && !isBusy && (
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-stretch">
-          {youtubeUrl && (
-            <div className="md:col-span-5 rounded-lg border border-zinc-800 bg-zinc-900/70 p-3 flex flex-col justify-between gap-2">
+          {videoId && (
+            <div className="md:col-span-7 rounded-lg border border-amber-500/30 bg-gradient-to-br from-amber-950/25 via-zinc-900/80 to-zinc-950 p-3 flex flex-col justify-between gap-2.5">
               <div className="space-y-1">
-                <div className="text-[11px] font-semibold text-zinc-200">
-                  步驟 1：取得這首歌的 MP3（或找現成無吉他伴奏）
+                <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
+                  <Radio className="h-3.5 w-3.5" />
+                  <span>直接邊播邊拆這支 YouTube（免下載・免終端機）</span>
                 </div>
-                <p className="text-[10px] text-zinc-400 leading-relaxed">
-                  YouTube 近年封鎖多數公開網頁下載站；在 Mac 終端機貼上 `yt-dlp` 指令最穩，2 秒存到「下載項目」再拖到右側即可：
+                <p className="text-[11px] text-zinc-300 leading-relaxed">
+                  瀏覽器數位內錄目前分頁音訊，每播 6 秒自動在背景用 {stem.accelerator.toUpperCase()} 預拆一段；停下後約 1–2 秒即可消吉他開練！
+                  {hasLoopRange && loopStart !== null && loopEnd !== null && (
+                    <span className="ml-1 text-emerald-300 font-semibold">
+                      （已偵測到 A-B 區間 {formatTimeShort(loopStart)}–
+                      {formatTimeShort(loopEnd)}，會自動從 A 錄到 B 停！）
+                    </span>
+                  )}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleCopyYtDlp}
-                  className="flex items-center gap-1 rounded-md bg-zinc-800 border border-zinc-700 px-2.5 py-1.5 text-[11px] font-semibold text-amber-300 hover:border-amber-500/60 cursor-pointer"
-                  title="複製 Mac 終端機下載指令，直接存成 MP3 到下載資料夾"
+                  disabled={!tabCapture.isSupported}
+                  onClick={onStartTabCapture}
+                  className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-400 shadow-sm shadow-amber-500/20 disabled:opacity-40 cursor-pointer"
                 >
-                  {copiedYtDlp ? (
-                    <>
-                      <Check className="h-3 w-3 text-emerald-400" /> 已複製指令！貼到終端機執行
-                    </>
-                  ) : (
-                    <>
-                      <Terminal className="h-3 w-3" />
-                      <Copy className="h-3 w-3" />
-                      <span>複製 yt-dlp 下載 MP3 指令</span>
-                    </>
-                  )}
+                  <Radio className="h-3.5 w-3.5" />
+                  <span>
+                    {hasLoopRange
+                      ? '自動邊播邊拆 A-B 區間'
+                      : '開始邊播邊拆目前分頁'}
+                  </span>
                 </button>
                 <a
                   href={guitarlessSearchUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded-md bg-zinc-950 border border-zinc-800 px-2 py-1.5 text-[10px] text-zinc-300 hover:border-amber-500/50 hover:text-amber-200"
-                  title="直接搜尋這首歌的無吉他伴奏版本，免下載直接跟彈"
+                  className="inline-flex items-center gap-1 rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-2 text-[11px] text-zinc-300 hover:border-amber-500/50 hover:text-amber-200"
                 >
                   <Search className="h-3 w-3" />
                   <span>搜無吉他伴奏</span>
@@ -191,7 +267,7 @@ export function StemMixerPanel({
             </div>
           )}
 
-          {/* Local MP3/WAV Dropzone -> Pure Browser WebGPU/WASM AI */}
+          {/* Local MP3/WAV Dropzone */}
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -205,7 +281,7 @@ export function StemMixerPanel({
             }}
             onClick={() => fileInputRef.current?.click()}
             className={`${
-              youtubeUrl ? 'md:col-span-7' : 'md:col-span-12'
+              videoId ? 'md:col-span-5' : 'md:col-span-12'
             } flex flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed p-3.5 text-center transition cursor-pointer ${
               dragOver
                 ? 'border-amber-400 bg-amber-500/15'
@@ -219,47 +295,22 @@ export function StemMixerPanel({
               className="hidden"
               onChange={(e) => handleFiles(e.target.files)}
             />
-            <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
-              <Upload className="h-4 w-4" />
-              <span>
-                {youtubeUrl
-                  ? '步驟 2：拖入剛下載的 MP3 / WAV，瀏覽器直接 AI 拆軌'
-                  : '拖入任意 MP3 / WAV / M4A 歌曲，純瀏覽器直接 AI 拆軌並降速跟彈'}
-              </span>
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+              <Upload className="h-4 w-4 text-amber-400" />
+              <span>或拖入電腦裡的 MP3 / WAV 音檔</span>
             </div>
             <p className="text-[10px] text-zinc-400">
-              使用 Meta HTDemucs ONNX（{stem.accelerator.toUpperCase()}）完全在你的電腦本機運算，檔案不上傳伺服器；首次載入模型約 172MB 會快取於瀏覽器。
+              直接對整首本地音檔純瀏覽器 AI 拆軌（首次會快取 172MB 模型）
             </p>
           </div>
         </div>
       )}
 
-      {/* Progress Bar during Model Download or AI Inference */}
-      {isWorking && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2 text-xs text-amber-200">
-            <div className="flex items-center gap-2">
-              <Loader2 className="h-4 w-4 animate-spin shrink-0 text-amber-400" />
-              <span>{stem.progressText}</span>
-            </div>
-            <span className="font-mono font-bold text-amber-300 shrink-0">
-              {stem.progressPct}%
-            </span>
-          </div>
-          <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-950 border border-amber-500/20">
-            <div
-              className="h-full bg-gradient-to-r from-amber-500 to-orange-400 transition-all duration-200"
-              style={{ width: `${Math.max(3, stem.progressPct)}%` }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Error */}
-      {stem.jobError && (
+      {/* Error messages */}
+      {(stem.jobError || tabCapture.captureError) && (
         <div className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-950/50 px-3 py-2 text-xs text-rose-200">
           <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-          <span>{stem.jobError}</span>
+          <span>{tabCapture.captureError || stem.jobError}</span>
         </div>
       )}
 

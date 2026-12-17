@@ -21,6 +21,7 @@ import { useLocalStorage } from './hooks/useLocalStorage';
 import { useGuitarAudioInput } from './hooks/useGuitarAudioInput';
 import { useYouTubePlayer } from './hooks/useYouTubePlayer';
 import { useStemPlayer } from './hooks/useStemPlayer';
+import { useTabAudioCapture } from './hooks/useTabAudioCapture';
 import { runCountIn } from './audio/metronome';
 import { AudioInterfaceBar } from './components/AudioInterfaceBar';
 import { PedalboardPanel } from './components/PedalboardPanel';
@@ -164,12 +165,27 @@ export default function App() {
     [triggerRestartFromA]
   );
 
+  const stemActiveRef = useRef(false);
+  const captureAutoStopEndRef = useRef<number | null>(null);
+  const savedMonitorBeforeCaptureRef = useRef(false);
+  const tabCapture = useTabAudioCapture();
+
   const handleYouTubeTick = useCallback(
     (time: number, isPlaying: boolean) => {
+      // Auto-stop streaming capture when YouTube reaches Loop Point B!
+      if (
+        captureAutoStopEndRef.current !== null &&
+        isPlaying &&
+        time >= captureAutoStopEndRef.current
+      ) {
+        captureAutoStopEndRef.current = null;
+        void tabCapture.stopAndFinalize();
+        return;
+      }
       if (stemActiveRef.current) return;
       handleTimeTick(time, isPlaying);
     },
-    [handleTimeTick]
+    [handleTimeTick, tabCapture]
   );
 
   const handleStemTick = useCallback(
@@ -180,9 +196,59 @@ export default function App() {
     [handleTimeTick]
   );
 
-  const stemActiveRef = useRef(false);
   const player = useYouTubePlayer(videoId, handleYouTubeTick);
   const stem = useStemPlayer(handleStemTick);
+
+  const handleStartTabCapture = useCallback(() => {
+    if (!videoId) return;
+    const hasAB =
+      loopStart !== null && loopEnd !== null && loopEnd > loopStart;
+    const label = player.videoTitle
+      ? `${player.videoTitle}（擷取段落）`
+      : `YouTube 擷取 (${videoId})`;
+
+    // Pause guitar amp monitor temporarily during tab capture so guitar doesn't bleed into tab audio
+    savedMonitorBeforeCaptureRef.current = audio.pedalboard.monitorEnabled;
+    if (audio.pedalboard.monitorEnabled) {
+      audio.setMonitorEnabled(false);
+    }
+
+    // Pause YouTube while user picks Chrome share dialog / loads model
+    player.pause();
+    if (hasAB && loopStart !== null) {
+      player.seekTo(loopStart);
+    }
+
+    void tabCapture.startStreamingCapture({
+      label,
+      onReadyToPlayYouTube: () => {
+        player.setMuted(false);
+        player.setRate(1);
+        if (hasAB && loopStart !== null && loopEnd !== null) {
+          captureAutoStopEndRef.current = loopEnd;
+          player.seekTo(loopStart);
+        } else {
+          captureAutoStopEndRef.current = null;
+        }
+        player.play();
+      },
+      onStoppedOrCancelled: () => {
+        captureAutoStopEndRef.current = null;
+        player.pause();
+        if (savedMonitorBeforeCaptureRef.current) {
+          audio.setMonitorEnabled(true);
+          savedMonitorBeforeCaptureRef.current = false;
+        }
+      },
+      onFinalized: (output, finalLabel) => {
+        // Reset loop markers cleanly to the captured clip's own timeline (0 .. clip duration)
+        setLoopEnabled(false);
+        setLoopStart(null);
+        setLoopEnd(null);
+        stem.loadSeparatedOutput(output, finalLabel);
+      },
+    });
+  }, [videoId, loopStart, loopEnd, player, audio, tabCapture, stem]);
 
   useEffect(() => {
     stemActiveRef.current = stem.stemModeActive;
@@ -586,6 +652,8 @@ export default function App() {
               videoId={videoId}
               player={player}
               stem={stem}
+              tabCapture={tabCapture}
+              onStartTabCapture={handleStartTabCapture}
               activeCurrentTime={activeCurrentTime}
               activeDuration={activeDuration}
               activeIsPlaying={activeIsPlaying}

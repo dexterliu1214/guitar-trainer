@@ -27,6 +27,7 @@ declare module 'demucs-web' {
   }
 
   export class DemucsProcessor {
+    session: unknown;
     constructor(options: DemucsProcessorOptions);
     loadModel(modelPathOrBuffer?: string | ArrayBuffer): Promise<unknown>;
     separate(
@@ -34,6 +35,34 @@ declare module 'demucs-web' {
       rightChannel: Float32Array
     ): Promise<DemucsSeparationResult>;
   }
+
+  export function prepareModelInput(
+    leftChannel: Float32Array,
+    rightChannel: Float32Array
+  ): {
+    waveform: Float32Array;
+    magSpec: Float32Array;
+    numBins: number;
+    numFrames: number;
+    originalLength: number;
+  };
+
+  export function standaloneMask(freqOutput: Float32Array): Array<{
+    leftReal: Float32Array;
+    leftImag: Float32Array;
+    rightReal: Float32Array;
+    rightImag: Float32Array;
+  }>;
+
+  export function standaloneIspec(
+    trackSpec: {
+      leftReal: Float32Array;
+      leftImag: Float32Array;
+      rightReal: Float32Array;
+      rightImag: Float32Array;
+    },
+    targetLength: number
+  ): DemucsTrackData;
 
   export const CONSTANTS: {
     SAMPLE_RATE: number;
