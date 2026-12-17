@@ -14,27 +14,20 @@ import { extractYouTubeId } from './utils/youtube';
 import { useLocalStorage } from './hooks/useLocalStorage';
 import { useGuitarAudioInput } from './hooks/useGuitarAudioInput';
 import { useYouTubePlayer } from './hooks/useYouTubePlayer';
-import { useStemPlayer } from './hooks/useStemPlayer';
-import { useLiveTabStemStream } from './hooks/useLiveTabStemStream';
 import { runCountIn } from './audio/metronome';
 import { AudioInterfaceBar } from './components/AudioInterfaceBar';
 import { PedalboardPanel } from './components/PedalboardPanel';
 import { FretboardXRay } from './components/FretboardXRay';
 import { FretboardDrillPanel } from './components/FretboardDrillPanel';
-import {
-  YouTubePlayAlong,
-  type PlayAlongMode,
-} from './components/YouTubePlayAlong';
+import { YouTubePlayAlong } from './components/YouTubePlayAlong';
 import { StudioSidebar } from './components/StudioSidebar';
 import { ShortcutsModal } from './components/ShortcutsModal';
 
 export default function App() {
   const [workspaceTab, setWorkspaceTab] = useState<AppWorkspaceTab>('xray');
-  const [playAlongMode, setPlayAlongMode] = useState<PlayAlongMode>('youtube');
   const [pedalboardOpen, setPedalboardOpen] = useState(true);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
-  // Musical context (persisted & synced per song)
   const [songKey, setSongKey] = useLocalStorage<NoteName>('rifflab.key', 'A');
   const [scaleId, setScaleId] = useLocalStorage<ScaleId>(
     'rifflab.scale',
@@ -46,7 +39,6 @@ export default function App() {
   );
   const [bpm, setBpm] = useLocalStorage<number>('rifflab.bpm', 110);
 
-  // Saved songs library & mastery map
   const [savedSongs, setSavedSongs] = useLocalStorage<SavedSong[]>(
     'rifflab.songs',
     []
@@ -56,7 +48,6 @@ export default function App() {
     {}
   );
 
-  // Active YouTube & Loop state
   const [videoId, setVideoId] = useState<string | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [loopStart, setLoopStart] = useState<number | null>(null);
@@ -73,7 +64,6 @@ export default function App() {
     loopsPerStep: 2,
   });
 
-  // Shared Audio Interface / Microphone Pitch Engine + Modular Pedalboard
   const audio = useGuitarAudioInput();
 
   const loopStateRef = useRef({
@@ -162,127 +152,16 @@ export default function App() {
     [triggerRestartFromA]
   );
 
-  const modeRef = useRef<PlayAlongMode>(playAlongMode);
-  modeRef.current = playAlongMode;
-
-  const handleYouTubeTick = useCallback(
-    (time: number, isPlaying: boolean) => {
-      if (modeRef.current !== 'youtube') return;
-      handleTimeTick(time, isPlaying);
-    },
-    [handleTimeTick]
-  );
-
-  const handleStemTick = useCallback(
-    (time: number, isPlaying: boolean) => {
-      if (modeRef.current !== 'local-file') return;
-      handleTimeTick(time, isPlaying);
-    },
-    [handleTimeTick]
-  );
-
-  const player = useYouTubePlayer(videoId, handleYouTubeTick);
-  const stem = useStemPlayer(handleStemTick);
-  const liveStream = useLiveTabStemStream(stem.mixer, () => {
-    player.pause();
-    stem.pause();
-  });
-
-  // Strict source isolation when switching between the 3 Play-Along modes
-  const handleChangePlayAlongMode = useCallback(
-    (nextMode: PlayAlongMode) => {
-      if (nextMode === playAlongMode) return;
-      cancelCountInRef.current?.();
-      setCountInBeat(null);
-
-      // Pause/stop inactive audio sources so two sources never overlap!
-      if (nextMode !== 'youtube') {
-        player.pause();
-      } else {
-        player.setMuted(false);
-      }
-      if (nextMode !== 'local-file') {
-        stem.pause();
-      }
-      if (nextMode !== 'live-stream' && liveStream.phase !== 'idle') {
-        liveStream.stopLiveStream();
-      }
-
-      // Reset loop points cleanly when switching between YouTube & Local File timelines
-      setLoopEnabled(false);
-      setLoopStart(null);
-      setLoopEnd(null);
-      setLoopRepCount(0);
-      setPlayAlongMode(nextMode);
-    },
-    [playAlongMode, player, stem, liveStream]
-  );
-
-  const isLocalFileMode = playAlongMode === 'local-file';
-  const activeCurrentTime = isLocalFileMode
-    ? stem.currentTime
-    : player.currentTime;
-  const activeDuration = isLocalFileMode ? stem.duration : player.duration;
-  const activeIsPlaying = isLocalFileMode ? stem.isPlaying : player.isPlaying;
-  const activePlaybackRate = isLocalFileMode
-    ? stem.playbackRate
-    : player.playbackRate;
-
-  const unifiedPlay = useCallback(() => {
-    if (playAlongMode === 'local-file') {
-      stem.play();
-    } else if (playAlongMode === 'youtube') {
-      player.setMuted(false);
-      player.play();
-    }
-  }, [playAlongMode, stem, player]);
-
-  const unifiedPause = useCallback(() => {
-    if (playAlongMode === 'local-file') {
-      stem.pause();
-    } else if (playAlongMode === 'youtube') {
-      player.pause();
-    }
-  }, [playAlongMode, stem, player]);
-
-  const unifiedTogglePlay = useCallback(() => {
-    if (activeIsPlaying) {
-      unifiedPause();
-    } else {
-      unifiedPlay();
-    }
-  }, [activeIsPlaying, unifiedPause, unifiedPlay]);
-
-  const unifiedSeekTo = useCallback(
-    (seconds: number) => {
-      if (playAlongMode === 'local-file') {
-        stem.seekTo(seconds);
-      } else if (playAlongMode === 'youtube') {
-        player.seekTo(seconds);
-      }
-    },
-    [playAlongMode, stem, player]
-  );
-
-  const unifiedSetRate = useCallback(
-    (rate: number) => {
-      if (playAlongMode === 'local-file') {
-        stem.setRate(rate);
-      } else if (playAlongMode === 'youtube') {
-        player.setRate(rate);
-      }
-    },
-    [playAlongMode, stem, player]
-  );
+  const player = useYouTubePlayer(videoId, handleTimeTick);
 
   useEffect(() => {
     playerControlRef.current = {
-      pause: unifiedPause,
-      play: unifiedPlay,
-      seekTo: unifiedSeekTo,
-      setRate: unifiedSetRate,
+      pause: player.pause,
+      play: player.play,
+      seekTo: player.seekTo,
+      setRate: player.setRate,
     };
-  }, [unifiedPause, unifiedPlay, unifiedSeekTo, unifiedSetRate]);
+  }, [player.pause, player.play, player.seekTo, player.setRate]);
 
   useEffect(() => {
     loopStateRef.current = {
@@ -294,7 +173,7 @@ export default function App() {
       speedTrainer,
       loopRepCount,
       bpm,
-      playbackRate: activePlaybackRate,
+      playbackRate: player.playbackRate,
     };
   }, [
     loopEnabled,
@@ -304,7 +183,7 @@ export default function App() {
     speedTrainer,
     loopRepCount,
     bpm,
-    activePlaybackRate,
+    player.playbackRate,
   ]);
 
   useEffect(() => {
@@ -313,7 +192,6 @@ export default function App() {
     };
   }, []);
 
-  // Active song record in savedSongs
   const activeSong = useMemo(
     () => savedSongs.find((s) => s.videoId === videoId) ?? null,
     [savedSongs, videoId]
@@ -401,12 +279,16 @@ export default function App() {
   };
 
   const handleSelectSavedSong = (song: SavedSong) => {
-    handleChangePlayAlongMode('youtube');
+    cancelCountInRef.current?.();
+    setCountInBeat(null);
     setVideoId(song.videoId);
     setSongKey(song.key);
     setScaleId(song.scale);
     setBpm(song.bpm);
     setTuningId(song.tuning);
+    setLoopEnabled(false);
+    setLoopStart(null);
+    setLoopEnd(null);
   };
 
   const handleDeleteSavedSong = (id: string) => {
@@ -421,7 +303,7 @@ export default function App() {
       label,
       start: loopStart,
       end: loopEnd,
-      targetSpeed: activePlaybackRate,
+      targetSpeed: player.playbackRate,
       tags,
     };
     const nextSections = [...(activeSong?.sections ?? []), newSec];
@@ -440,8 +322,8 @@ export default function App() {
     setLoopEnd(sec.end);
     setLoopEnabled(true);
     setLoopRepCount(0);
-    unifiedSeekTo(sec.start);
-    unifiedPlay();
+    player.seekTo(sec.start);
+    player.play();
   };
 
   const handleRecordDrillAttempt = useCallback(
@@ -462,57 +344,41 @@ export default function App() {
     [setMasteryMap]
   );
 
-  const hasTransportSource =
-    (playAlongMode === 'youtube' && Boolean(videoId)) ||
-    (playAlongMode === 'local-file' && stem.availableStems.length > 0);
-
-  // Global guitarist keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
-      if (e.code === 'Space' && hasTransportSource) {
+      if (e.code === 'Space' && videoId) {
         e.preventDefault();
-        unifiedTogglePlay();
-      } else if (e.key === '[' && hasTransportSource) {
-        setLoopStart(activeCurrentTime);
-      } else if (e.key === ']' && hasTransportSource) {
-        setLoopEnd(activeCurrentTime);
-      } else if ((e.key === 'l' || e.key === 'L') && hasTransportSource) {
+        player.togglePlay();
+      } else if (e.key === '[' && videoId) {
+        setLoopStart(player.currentTime);
+      } else if (e.key === ']' && videoId) {
+        setLoopEnd(player.currentTime);
+      } else if ((e.key === 'l' || e.key === 'L') && videoId) {
         if (loopStart !== null && loopEnd !== null && loopEnd > loopStart) {
           setLoopEnabled((v) => !v);
         }
-      } else if ((e.key === 'r' || e.key === 'R') && hasTransportSource) {
+      } else if ((e.key === 'r' || e.key === 'R') && videoId) {
         if (loopStart !== null) triggerRestartFromA(false);
-      } else if (e.key === 'ArrowLeft' && hasTransportSource) {
-        unifiedSeekTo(activeCurrentTime - 3);
-      } else if (e.key === 'ArrowRight' && hasTransportSource) {
-        unifiedSeekTo(activeCurrentTime + 3);
-      } else if (e.key === '-' && hasTransportSource) {
-        unifiedSetRate(activePlaybackRate - 0.05);
-      } else if ((e.key === '+' || e.key === '=') && hasTransportSource) {
-        unifiedSetRate(activePlaybackRate + 0.05);
+      } else if (e.key === 'ArrowLeft' && videoId) {
+        player.seekTo(player.currentTime - 3);
+      } else if (e.key === 'ArrowRight' && videoId) {
+        player.seekTo(player.currentTime + 3);
+      } else if (e.key === '-' && videoId) {
+        player.setRate(player.playbackRate - 0.05);
+      } else if ((e.key === '+' || e.key === '=') && videoId) {
+        player.setRate(player.playbackRate + 0.05);
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    hasTransportSource,
-    activeCurrentTime,
-    activePlaybackRate,
-    loopStart,
-    loopEnd,
-    triggerRestartFromA,
-    unifiedTogglePlay,
-    unifiedSeekTo,
-    unifiedSetRate,
-  ]);
+  }, [videoId, player, loopStart, loopEnd, triggerRestartFromA]);
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
-      {/* Top Studio Header */}
       <header className="sticky top-0 z-30 border-b border-zinc-800/90 bg-zinc-950/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
@@ -525,7 +391,7 @@ export default function App() {
                   RiffLab
                 </h1>
                 <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                  電吉他指板透視 × 效果器盤 × AI 消吉他
+                  電吉他指板透視 × 效果器盤 × YouTube 練琴台
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400">
@@ -534,7 +400,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Primary Workspace Mode Switcher */}
           <div className="flex items-center gap-2">
             <div className="flex items-center rounded-xl border border-zinc-800 bg-zinc-900 p-1">
               <button
@@ -576,9 +441,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Studio Workspace */}
       <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-4 px-4 py-4">
-        {/* USB Audio Interface Bar + Collapsible Modular Pedalboard */}
         <AudioInterfaceBar
           audio={audio}
           pedalboardOpen={pedalboardOpen}
@@ -586,23 +449,11 @@ export default function App() {
         />
         {pedalboardOpen && <PedalboardPanel audio={audio} songBpm={bpm} />}
 
-        {/* Top Grid: 3-Mode Play-Along Workspace + Studio Rack */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
           <div className="xl:col-span-8">
             <YouTubePlayAlong
-              mode={playAlongMode}
-              onChangeMode={handleChangePlayAlongMode}
               videoId={videoId}
               player={player}
-              stem={stem}
-              liveStream={liveStream}
-              activeCurrentTime={activeCurrentTime}
-              activeDuration={activeDuration}
-              activeIsPlaying={activeIsPlaying}
-              activePlaybackRate={activePlaybackRate}
-              onTogglePlay={unifiedTogglePlay}
-              onSeekTo={unifiedSeekTo}
-              onSetRate={unifiedSetRate}
               onLoadUrl={handleLoadUrl}
               urlError={urlError}
               loopStart={loopStart}
@@ -624,7 +475,7 @@ export default function App() {
               onUpdateSpeedTrainer={(cfg) => {
                 setSpeedTrainer(cfg);
                 if (cfg.enabled) {
-                  unifiedSetRate(cfg.startSpeed);
+                  player.setRate(cfg.startSpeed);
                   setLoopRepCount(0);
                 }
               }}
@@ -654,7 +505,7 @@ export default function App() {
                 setBpm(b);
                 upsertCurrentSong({ bpm: b });
               }}
-              videoPlaybackRate={activePlaybackRate}
+              videoPlaybackRate={player.playbackRate}
               songNotes={activeSong?.notes ?? ''}
               onChangeNotes={(notes) => upsertCurrentSong({ notes })}
               savedSongs={savedSongs}
@@ -665,7 +516,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Bottom Full-Width Centerpiece: Fretboard X-Ray OR Fretboard Memorization Drills */}
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
