@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DetectedPitch } from '../types/guitar';
 import {
+  DEFAULT_PEDALBOARD_CONFIG,
+  type CabSimMode,
+  type PedalType,
+  type PedalboardConfig,
+  type PedalboardPreset,
+} from '../types/pedalboard';
+import {
   GuitarPitchEngine,
   listAudioInputDevices,
-  type AmpMonitorMode,
   type AudioInputChannel,
   type AudioInputDevice,
 } from '../audio/pitchDetector';
+import { useLocalStorage } from './useLocalStorage';
 
 export interface GuitarAudioInputState {
   isListening: boolean;
@@ -15,11 +22,7 @@ export interface GuitarAudioInputState {
   selectedDeviceId: string;
   channel: AudioInputChannel;
   noiseGate: number;
-  monitorMode: AmpMonitorMode;
-  monitorVolume: number;
-  drive: number;
-  tone: number;
-  ampGateEnabled: boolean;
+  pedalboard: PedalboardConfig;
   livePitch: DetectedPitch | null;
   lastPitch: DetectedPitch | null;
   inputLevel: number; // 0..100
@@ -29,11 +32,14 @@ export interface GuitarAudioInputState {
   setSelectedDeviceId: (id: string) => void;
   setChannel: (ch: AudioInputChannel) => void;
   setNoiseGate: (gate: number) => void;
-  setMonitorMode: (mode: AmpMonitorMode) => void;
-  setMonitorVolume: (vol: number) => void;
-  setDrive: (drive: number) => void;
-  setTone: (tone: number) => void;
-  setAmpGateEnabled: (enabled: boolean) => void;
+  setMonitorEnabled: (enabled: boolean) => void;
+  setMasterVolume: (vol: number) => void;
+  setCabSim: (cab: CabSimMode) => void;
+  togglePedal: (id: PedalType) => void;
+  updatePedalParam: (id: PedalType, key: string, value: number) => void;
+  movePedal: (index: number, direction: -1 | 1) => void;
+  reorderPedal: (fromIndex: number, toIndex: number) => void;
+  applyPreset: (preset: PedalboardPreset) => void;
 }
 
 export function useGuitarAudioInput(): GuitarAudioInputState {
@@ -43,11 +49,10 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
   const [selectedDeviceId, setSelectedDeviceIdState] = useState('default');
   const [channel, setChannelState] = useState<AudioInputChannel>('mix');
   const [noiseGate, setNoiseGateState] = useState(0.01);
-  const [monitorMode, setMonitorModeState] = useState<AmpMonitorMode>('off');
-  const [monitorVolume, setMonitorVolumeState] = useState(0.55);
-  const [drive, setDriveState] = useState(0.68);
-  const [tone, setToneState] = useState(0.55);
-  const [ampGateEnabled, setAmpGateEnabledState] = useState(true);
+  const [pedalboard, setPedalboard] = useLocalStorage<PedalboardConfig>(
+    'rifflab.pedalboard',
+    DEFAULT_PEDALBOARD_CONFIG
+  );
   const [livePitch, setLivePitch] = useState<DetectedPitch | null>(null);
   const [lastPitch, setLastPitch] = useState<DetectedPitch | null>(null);
   const [inputLevel, setInputLevel] = useState(0);
@@ -57,12 +62,14 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
     deviceId: 'default',
     channel: 'mix' as AudioInputChannel,
     noiseGate: 0.01,
-    monitorMode: 'off' as AmpMonitorMode,
-    monitorVolume: 0.55,
-    drive: 0.68,
-    tone: 0.55,
-    ampGateEnabled: true,
+    pedalboard,
   });
+
+  // Sync persisted pedalboard changes immediately into running Web Audio graph
+  useEffect(() => {
+    configRef.current.pedalboard = pedalboard;
+    engineRef.current?.applyLiveConfig({ pedalboard });
+  }, [pedalboard]);
 
   const refreshDevices = useCallback(async () => {
     try {
@@ -119,11 +126,7 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
           deviceId: targetDevice,
           channel: configRef.current.channel,
           noiseGate: configRef.current.noiseGate,
-          monitorMode: configRef.current.monitorMode,
-          monitorVolume: configRef.current.monitorVolume,
-          drive: configRef.current.drive,
-          tone: configRef.current.tone,
-          ampGateEnabled: configRef.current.ampGateEnabled,
+          pedalboard: configRef.current.pedalboard,
         });
         setIsListening(true);
         await refreshDevices();
@@ -163,35 +166,100 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
     engineRef.current?.applyLiveConfig({ noiseGate: gate });
   }, []);
 
-  const setMonitorMode = useCallback((mode: AmpMonitorMode) => {
-    setMonitorModeState(mode);
-    configRef.current.monitorMode = mode;
-    engineRef.current?.applyLiveConfig({ monitorMode: mode });
-  }, []);
+  const setMonitorEnabled = useCallback(
+    (enabled: boolean) => {
+      setPedalboard((prev) => ({ ...prev, monitorEnabled: enabled }));
+    },
+    [setPedalboard]
+  );
 
-  const setMonitorVolume = useCallback((vol: number) => {
-    setMonitorVolumeState(vol);
-    configRef.current.monitorVolume = vol;
-    engineRef.current?.applyLiveConfig({ monitorVolume: vol });
-  }, []);
+  const setMasterVolume = useCallback(
+    (vol: number) => {
+      setPedalboard((prev) => ({ ...prev, masterVolume: vol }));
+    },
+    [setPedalboard]
+  );
 
-  const setDrive = useCallback((val: number) => {
-    setDriveState(val);
-    configRef.current.drive = val;
-    engineRef.current?.applyLiveConfig({ drive: val });
-  }, []);
+  const setCabSim = useCallback(
+    (cab: CabSimMode) => {
+      setPedalboard((prev) => ({ ...prev, cabSim: cab }));
+    },
+    [setPedalboard]
+  );
 
-  const setTone = useCallback((val: number) => {
-    setToneState(val);
-    configRef.current.tone = val;
-    engineRef.current?.applyLiveConfig({ tone: val });
-  }, []);
+  const togglePedal = useCallback(
+    (id: PedalType) => {
+      setPedalboard((prev) => ({
+        ...prev,
+        chain: prev.chain.map((p) =>
+          p.id === id ? { ...p, enabled: !p.enabled } : p
+        ),
+      }));
+    },
+    [setPedalboard]
+  );
 
-  const setAmpGateEnabled = useCallback((enabled: boolean) => {
-    setAmpGateEnabledState(enabled);
-    configRef.current.ampGateEnabled = enabled;
-    engineRef.current?.applyLiveConfig({ ampGateEnabled: enabled });
-  }, []);
+  const updatePedalParam = useCallback(
+    (id: PedalType, key: string, value: number) => {
+      setPedalboard((prev) => ({
+        ...prev,
+        chain: prev.chain.map((p) =>
+          p.id === id ? { ...p, params: { ...p.params, [key]: value } } : p
+        ),
+      }));
+    },
+    [setPedalboard]
+  );
+
+  const movePedal = useCallback(
+    (index: number, direction: -1 | 1) => {
+      setPedalboard((prev) => {
+        const target = index + direction;
+        if (target < 0 || target >= prev.chain.length) return prev;
+        const nextChain = [...prev.chain];
+        const [item] = nextChain.splice(index, 1);
+        nextChain.splice(target, 0, item);
+        return { ...prev, chain: nextChain };
+      });
+    },
+    [setPedalboard]
+  );
+
+  const reorderPedal = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      setPedalboard((prev) => {
+        if (
+          fromIndex === toIndex ||
+          fromIndex < 0 ||
+          toIndex < 0 ||
+          fromIndex >= prev.chain.length ||
+          toIndex >= prev.chain.length
+        ) {
+          return prev;
+        }
+        const nextChain = [...prev.chain];
+        const [item] = nextChain.splice(fromIndex, 1);
+        nextChain.splice(toIndex, 0, item);
+        return { ...prev, chain: nextChain };
+      });
+    },
+    [setPedalboard]
+  );
+
+  const applyPreset = useCallback(
+    (preset: PedalboardPreset) => {
+      setPedalboard((prev) => ({
+        ...prev,
+        monitorEnabled: true,
+        cabSim: preset.cabSim,
+        chain: preset.chain.map((p) => ({
+          ...p,
+          params: { ...p.params },
+        })),
+      }));
+    },
+    [setPedalboard]
+  );
 
   return {
     isListening,
@@ -200,11 +268,7 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
     selectedDeviceId,
     channel,
     noiseGate,
-    monitorMode,
-    monitorVolume,
-    drive,
-    tone,
-    ampGateEnabled,
+    pedalboard,
     livePitch,
     lastPitch,
     inputLevel,
@@ -214,10 +278,13 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
     setSelectedDeviceId,
     setChannel,
     setNoiseGate,
-    setMonitorMode,
-    setMonitorVolume,
-    setDrive,
-    setTone,
-    setAmpGateEnabled,
+    setMonitorEnabled,
+    setMasterVolume,
+    setCabSim,
+    togglePedal,
+    updatePedalParam,
+    movePedal,
+    reorderPedal,
+    applyPreset,
   };
 }

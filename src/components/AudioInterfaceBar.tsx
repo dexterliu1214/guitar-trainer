@@ -3,39 +3,39 @@ import {
   MicOff,
   RefreshCw,
   Volume2,
+  VolumeX,
   SlidersHorizontal,
   Cable,
-  Flame,
-  Shield,
+  Sliders,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import type { GuitarAudioInputState } from '../hooks/useGuitarAudioInput';
-import type { AmpMonitorMode, AudioInputChannel } from '../audio/pitchDetector';
+import type { AudioInputChannel } from '../audio/pitchDetector';
+import { PEDAL_META } from '../types/pedalboard';
 
 interface AudioInterfaceBarProps {
   audio: GuitarAudioInputState;
+  pedalboardOpen: boolean;
+  onTogglePedalboard: () => void;
 }
 
-const CHANNEL_OPTIONS: Array<{ id: AudioInputChannel; label: string; hint: string }> = [
-  { id: 'mix', label: '混合', hint: 'Ch1+2' },
-  { id: 'ch1', label: 'Ch 1', hint: '左/Input 1' },
-  { id: 'ch2', label: 'Ch 2', hint: '右/Hi-Z' },
+const CHANNEL_OPTIONS: Array<{ id: AudioInputChannel; label: string }> = [
+  { id: 'mix', label: '混合' },
+  { id: 'ch1', label: 'Ch 1' },
+  { id: 'ch2', label: 'Ch 2' },
 ];
 
-const MONITOR_OPTIONS: Array<{ id: AmpMonitorMode; label: string }> = [
-  { id: 'off', label: '不監聽' },
-  { id: 'clean', label: 'Clean' },
-  { id: 'crunch', label: 'Crunch' },
-  { id: 'distortion', label: 'Distortion' },
-];
-
-export function AudioInterfaceBar({ audio }: AudioInterfaceBarProps) {
-  const showAmpControls = audio.monitorMode !== 'off';
-  const showDriveControls =
-    audio.monitorMode === 'crunch' || audio.monitorMode === 'distortion';
+export function AudioInterfaceBar({
+  audio,
+  pedalboardOpen,
+  onTogglePedalboard,
+}: AudioInterfaceBarProps) {
+  const activePedals = audio.pedalboard.chain.filter((p) => p.enabled);
 
   return (
-    <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 p-3 shadow-lg space-y-2.5">
-      <div className="flex flex-wrap items-center gap-3">
+    <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 p-3 shadow-lg space-y-2">
+      <div className="flex flex-wrap items-center gap-2.5">
         {/* Main Connect / Stop button */}
         <button
           type="button"
@@ -66,14 +66,14 @@ export function AudioInterfaceBar({ audio }: AudioInterfaceBarProps) {
         </button>
 
         {/* Device selector */}
-        <div className="flex items-center gap-1.5 min-w-[190px] flex-1 max-w-xs">
+        <div className="flex items-center gap-1.5 min-w-[180px] flex-1 max-w-xs">
           <select
             value={audio.selectedDeviceId}
             onChange={(e) => audio.setSelectedDeviceId(e.target.value)}
             aria-label="選擇音訊輸入裝置"
             className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-amber-500 focus:outline-none"
           >
-            <option value="default">系統預設輸入（連線後顯示完整介面清單）</option>
+            <option value="default">系統預設輸入（連線後顯示介面清單）</option>
             {audio.devices.map((d) => (
               <option key={d.deviceId} value={d.deviceId}>
                 {d.label}
@@ -111,36 +111,57 @@ export function AudioInterfaceBar({ audio }: AudioInterfaceBarProps) {
           ))}
         </div>
 
-        {/* Optional Browser Amp Monitor (Off / Clean / Crunch / Distortion) */}
-        <div
-          className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5"
-          title="若錄音介面已開啟硬體 Direct Monitor 或 DAW，請保持「不監聽」避免雙重回音；辨識引擎永遠吃乾聲，開重破音不影響音高準確度"
-        >
-          <Volume2 className="ml-1.5 h-3.5 w-3.5 text-zinc-500" />
-          {MONITOR_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => audio.setMonitorMode(opt.id)}
-              className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                audio.monitorMode === opt.id
-                  ? opt.id === 'distortion'
-                    ? 'bg-rose-500/25 text-rose-300 border border-rose-500/40 shadow-sm shadow-rose-500/20'
-                    : opt.id === 'crunch'
-                      ? 'bg-orange-500/25 text-orange-300'
-                      : opt.id === 'clean'
-                        ? 'bg-cyan-500/20 text-cyan-300'
-                        : 'bg-zinc-800 text-zinc-200'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              {opt.id === 'distortion' && <Flame className="h-3 w-3" />}
-              {opt.label}
-            </button>
-          ))}
+        {/* Quick Monitor Toggle + Modular Pedalboard Expander */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              audio.setMonitorEnabled(!audio.pedalboard.monitorEnabled)
+            }
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+              audio.pedalboard.monitorEnabled
+                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                : 'border-zinc-700 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+            }`}
+            title="快速開關效果器監聽輸出"
+          >
+            {audio.pedalboard.monitorEnabled ? (
+              <Volume2 className="h-3.5 w-3.5" />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5" />
+            )}
+            <span>{audio.pedalboard.monitorEnabled ? '監聽開' : '監聽關'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onTogglePedalboard}
+            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+              pedalboardOpen
+                ? 'border-amber-500 bg-amber-500/20 text-amber-300'
+                : 'border-zinc-700 bg-zinc-950 text-zinc-200 hover:border-amber-500/60 hover:text-amber-300'
+            }`}
+          >
+            <Sliders className="h-3.5 w-3.5" />
+            <span>效果器盤</span>
+            {activePedals.length > 0 && (
+              <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                {activePedals
+                  .slice(0, 3)
+                  .map((p) => PEDAL_META[p.id].name.slice(0, 4).toUpperCase())
+                  .join('·')}
+                {activePedals.length > 3 ? `+${activePedals.length - 3}` : ''}
+              </span>
+            )}
+            {pedalboardOpen ? (
+              <ChevronUp className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" />
+            )}
+          </button>
         </div>
 
-        {/* Input Level Meter + Gate */}
+        {/* Input Level Meter + Pitch Gate */}
         <div className="flex items-center gap-2 ml-auto">
           <div className="flex flex-col gap-0.5 w-24">
             <div className="flex justify-between text-[10px] text-zinc-400">
@@ -165,10 +186,10 @@ export function AudioInterfaceBar({ audio }: AudioInterfaceBarProps) {
 
           <label
             className="hidden xl:flex items-center gap-1.5 text-[11px] text-zinc-400"
-            title="調整雜訊門檻（Noise Gate），若空弦底噪誤觸請往右拉高"
+            title="調整音高偵測靈敏度門檻（若空弦底噪誤觸請往右拉高）"
           >
             <SlidersHorizontal className="h-3 w-3" />
-            <span>門檻</span>
+            <span>辨識門檻</span>
             <input
               type="range"
               min={0.004}
@@ -182,97 +203,6 @@ export function AudioInterfaceBar({ audio }: AudioInterfaceBarProps) {
         </div>
       </div>
 
-      {/* Amp Tone Controls Strip (shown when Clean / Crunch / Distortion monitor is active) */}
-      {showAmpControls && (
-        <div className="flex flex-wrap items-center gap-4 rounded-lg border border-zinc-800/90 bg-zinc-950/80 px-3 py-2 text-[11px]">
-          <span
-            className={`font-semibold ${
-              audio.monitorMode === 'distortion'
-                ? 'text-rose-400'
-                : audio.monitorMode === 'crunch'
-                  ? 'text-orange-300'
-                  : 'text-cyan-300'
-            }`}
-          >
-            {audio.monitorMode === 'distortion'
-              ? '🔥 High-Gain Distortion + 4×12 箱體模擬'
-              : audio.monitorMode === 'crunch'
-                ? '⚡ Tube Crunch 輕破音'
-                : '✨ Clean 清音監聽'}
-          </span>
-
-          <label className="flex items-center gap-1.5 text-zinc-300">
-            <span>音量</span>
-            <input
-              type="range"
-              min={0.05}
-              max={1}
-              step={0.05}
-              value={audio.monitorVolume}
-              onChange={(e) => audio.setMonitorVolume(parseFloat(e.target.value))}
-              className="studio-slider w-20"
-            />
-            <span className="font-mono text-zinc-400 w-8">
-              {Math.round(audio.monitorVolume * 100)}%
-            </span>
-          </label>
-
-          {showDriveControls && (
-            <>
-              <label className="flex items-center gap-1.5 text-zinc-300">
-                <span>Drive 破音</span>
-                <input
-                  type="range"
-                  min={0.1}
-                  max={1}
-                  step={0.05}
-                  value={audio.drive}
-                  onChange={(e) => audio.setDrive(parseFloat(e.target.value))}
-                  className="studio-slider w-20"
-                />
-                <span className="font-mono text-amber-300 w-8">
-                  {Math.round(audio.drive * 100)}%
-                </span>
-              </label>
-
-              <label className="flex items-center gap-1.5 text-zinc-300">
-                <span>Tone 亮度</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={audio.tone}
-                  onChange={(e) => audio.setTone(parseFloat(e.target.value))}
-                  className="studio-slider w-20"
-                />
-                <span className="font-mono text-zinc-400 w-8">
-                  {Math.round(audio.tone * 100)}%
-                </span>
-              </label>
-
-              <button
-                type="button"
-                onClick={() => audio.setAmpGateEnabled(!audio.ampGateEnabled)}
-                className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
-                  audio.ampGateEnabled
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : 'border-zinc-700 bg-zinc-900 text-zinc-400'
-                }`}
-                title="停手不彈時自動壓低高增益底噪"
-              >
-                <Shield className="h-3 w-3" />
-                降噪 Gate {audio.ampGateEnabled ? '開' : '關'}
-              </button>
-            </>
-          )}
-
-          <span className="ml-auto text-[10px] text-zinc-500">
-            音高辨識永遠讀取破音前乾聲，開重破音完全不影響準確度
-          </span>
-        </div>
-      )}
-
       {audio.error && (
         <div className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-950/40 px-3 py-1.5 text-xs text-rose-300">
           <MicOff className="h-3.5 w-3.5 shrink-0" />
@@ -282,7 +212,7 @@ export function AudioInterfaceBar({ audio }: AudioInterfaceBarProps) {
 
       {!audio.isListening && !audio.error && (
         <p className="text-[11px] text-zinc-400">
-          支援 USB 錄音介面（Focusrite / Audient / Steinberg 等）：接好後點「連接錄音介面」，若插在 Input 2 (Hi-Z) 請切換到 <span className="text-amber-300 font-medium">Ch 2</span>；監聽提供 Clean / Crunch / Distortion 音色。
+          支援 USB 錄音介面：點「連接錄音介面」，若插在 Input 2 (Hi-Z) 請切到 <span className="text-amber-300 font-medium">Ch 2</span>；點「效果器盤」可自由串接 7 顆單顆效果器與 4×12 箱體模擬。
         </p>
       )}
     </div>

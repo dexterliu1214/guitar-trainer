@@ -1,12 +1,14 @@
 import type { DetectedPitch } from '../types/guitar';
+import type { PedalboardConfig } from '../types/pedalboard';
+import { DEFAULT_PEDALBOARD_CONFIG } from '../types/pedalboard';
 import {
   frequencyToMidiFloat,
   midiToNoteName,
   midiToOctave,
 } from '../utils/musicTheory';
+import { PedalboardGraph } from './pedalboard';
 
 export type AudioInputChannel = 'mix' | 'ch1' | 'ch2';
-export type AmpMonitorMode = 'off' | 'clean' | 'crunch' | 'distortion';
 
 export interface AudioInputDevice {
   deviceId: string;
@@ -16,12 +18,8 @@ export interface AudioInputDevice {
 export interface PitchEngineConfig {
   deviceId?: string;
   channel: AudioInputChannel;
-  noiseGate: number; // RMS threshold, e.g. 0.008 .. 0.05
-  monitorMode: AmpMonitorMode;
-  monitorVolume: number; // 0 .. 1
-  drive: number; // 0 .. 1
-  tone: number; // 0 .. 1
-  ampGateEnabled: boolean;
+  noiseGate: number;
+  pedalboard: PedalboardConfig;
 }
 
 /**
@@ -36,40 +34,6 @@ export async function listAudioInputDevices(): Promise<AudioInputDevice[]> {
       deviceId: d.deviceId,
       label: d.label || `音訊輸入裝置 ${idx + 1}`,
     }));
-}
-
-/**
- * Smooth asymmetric tube overdrive curve (warm crunch).
- */
-function makeOverdriveCurve(amount = 34): Float32Array<ArrayBuffer> {
-  const samples = 2048;
-  const curve = new Float32Array(new ArrayBuffer(samples * 4));
-  const deg = Math.PI / 180;
-  for (let i = 0; i < samples; i++) {
-    const x = (i * 2) / samples - 1;
-    // Slight asymmetry adds even-order tube harmonics
-    const shifted = x + 0.05 * x * x;
-    curve[i] =
-      ((3 + amount) * shifted * 20 * deg) /
-      (Math.PI + amount * Math.abs(shifted));
-  }
-  return curve;
-}
-
-/**
- * High-gain hard/diode distortion clipping curve (tight rock & metal).
- */
-function makeDistortionCurve(amount = 110): Float32Array<ArrayBuffer> {
-  const samples = 4096;
-  const curve = new Float32Array(new ArrayBuffer(samples * 4));
-  for (let i = 0; i < samples; i++) {
-    const x = (i * 2) / samples - 1;
-    // Asymmetric tanh clipping for rich sustain + tight low-end palm mutes
-    const k = amount * 0.14;
-    const asym = x >= 0 ? Math.tanh(x * k) : Math.tanh(x * k * 1.15) * 0.96;
-    curve[i] = asym;
-  }
-  return curve;
 }
 
 /**
@@ -136,9 +100,8 @@ function detectPitchYIN(
 }
 
 /**
- * Full Web Audio engine supporting USB Guitar Audio Interfaces (2-in/multi-in),
- * per-channel routing (Ch 1 / Ch 2 Hi-Z / Mix), DRY YIN pitch detection, and optional
- * low-latency Clean / Crunch / High-Gain Distortion + 4x12 Cab Sim monitoring.
+ * Full Web Audio engine supporting USB Guitar Audio Interfaces, per-channel routing
+ * (Ch 1 / Ch 2 Hi-Z / Mix), DRY YIN pitch detection, and a modular reorderable Pedalboard.
  */
 export class GuitarPitchEngine {
   private stream: MediaStream | null = null;
@@ -146,34 +109,18 @@ export class GuitarPitchEngine {
   private analyser: AnalyserNode | null = null;
   private ch1Gain: GainNode | null = null;
   private ch2Gain: GainNode | null = null;
-
-  // Amp monitoring nodes
-  private ampGateGain: GainNode | null = null;
-  private cleanMonitorGain: GainNode | null = null;
-  private crunchMonitorGain: GainNode | null = null;
-  private crunchDriveGain: GainNode | null = null;
-  private crunchToneFilter: BiquadFilterNode | null = null;
-  private distMonitorGain: GainNode | null = null;
-  private distPreDrive: GainNode | null = null;
-  private distToneFilter1: BiquadFilterNode | null = null;
-  private distToneFilter2: BiquadFilterNode | null = null;
-  private masterMonitorGain: GainNode | null = null;
+  private pedalboardGraph: PedalboardGraph | null = null;
 
   private rafId: number | null = null;
   private buffer: Float32Array<ArrayBuffer> = new Float32Array(
     new ArrayBuffer(4096 * 4)
   );
   private recentMidis: number[] = [];
-  private gateHoldUntil = 0;
 
   private config: PitchEngineConfig = {
     channel: 'mix',
     noiseGate: 0.01,
-    monitorMode: 'off',
-    monitorVolume: 0.55,
-    drive: 0.65,
-    tone: 0.55,
-    ampGateEnabled: true,
+    pedalboard: DEFAULT_PEDALBOARD_CONFIG,
   };
   private onUpdate: (pitch: DetectedPitch | null, rms: number) => void;
 
@@ -220,7 +167,7 @@ export class GuitarPitchEngine {
     this.ch2Gain.connect(monoBus);
 
     // Branch 1: Clean DRY filtered signal into YIN Pitch Analyser
-    // (Distortion NEVER affects pitch detection accuracy!)
+    // (Pedalboard FX NEVER affect pitch detection accuracy!)
     const hp = this.ctx.createBiquadFilter();
     hp.type = 'highpass';
     hp.frequency.value = 60;
@@ -235,111 +182,10 @@ export class GuitarPitchEngine {
 
     monoBus.connect(hp).connect(lp).connect(this.analyser);
 
-    // Branch 2: Low-latency Browser Amp Monitor (Clean / Crunch / High-Gain Distortion)
-    this.ampGateGain = this.ctx.createGain();
-    this.ampGateGain.gain.value = 1;
-    monoBus.connect(this.ampGateGain);
-
-    this.masterMonitorGain = this.ctx.createGain();
-    const outputLimiter = this.ctx.createDynamicsCompressor();
-    outputLimiter.threshold.value = -8;
-    outputLimiter.knee.value = 12;
-    outputLimiter.ratio.value = 6;
-    outputLimiter.attack.value = 0.003;
-    outputLimiter.release.value = 0.12;
-
-    // 2A: Clean Amp Path (bright cabinet warmth)
-    this.cleanMonitorGain = this.ctx.createGain();
-    const cleanCab = this.ctx.createBiquadFilter();
-    cleanCab.type = 'lowpass';
-    cleanCab.frequency.value = 4600;
-    this.ampGateGain.connect(cleanCab).connect(this.cleanMonitorGain);
-
-    // 2B: Crunch Overdrive Path (Tube Screamer style)
-    this.crunchMonitorGain = this.ctx.createGain();
-    const crunchTightHP = this.ctx.createBiquadFilter();
-    crunchTightHP.type = 'highpass';
-    crunchTightHP.frequency.value = 95;
-    this.crunchDriveGain = this.ctx.createGain();
-    const crunchShaper = this.ctx.createWaveShaper();
-    crunchShaper.curve = makeOverdriveCurve(38);
-    crunchShaper.oversample = '4x';
-    this.crunchToneFilter = this.ctx.createBiquadFilter();
-    this.crunchToneFilter.type = 'lowpass';
-    this.crunchToneFilter.Q.value = 1.1;
-
-    this.ampGateGain
-      .connect(crunchTightHP)
-      .connect(this.crunchDriveGain)
-      .connect(crunchShaper)
-      .connect(this.crunchToneFilter)
-      .connect(this.crunchMonitorGain);
-
-    // 2C: High-Gain Distortion Path (Pre-EQ -> Dual-Stage Clipping -> 4x12 Cab Sim)
-    this.distMonitorGain = this.ctx.createGain();
-
-    // Tight high-pass before clipping keeps palm-muted chugs tight instead of muddy
-    const distTightHP = this.ctx.createBiquadFilter();
-    distTightHP.type = 'highpass';
-    distTightHP.frequency.value = 115;
-
-    // Classic guitar mid-focus boost before distortion (gives singing sustain)
-    const distPreMid = this.ctx.createBiquadFilter();
-    distPreMid.type = 'peaking';
-    distPreMid.frequency.value = 920;
-    distPreMid.Q.value = 1.0;
-    distPreMid.gain.value = 5.5;
-
-    this.distPreDrive = this.ctx.createGain();
-
-    // Stage 1: Warm tube saturation
-    const distStage1 = this.ctx.createWaveShaper();
-    distStage1.curve = makeOverdriveCurve(55);
-    distStage1.oversample = '4x';
-
-    // Stage 2: Tight high-gain diode clipping
-    const distStage2 = this.ctx.createWaveShaper();
-    distStage2.curve = makeDistortionCurve(115);
-    distStage2.oversample = '4x';
-
-    // 4x12 Guitar Cabinet EQ: thump at 135Hz + cascaded steep lowpass kills digital fizz!
-    const cabLowThump = this.ctx.createBiquadFilter();
-    cabLowThump.type = 'peaking';
-    cabLowThump.frequency.value = 135;
-    cabLowThump.Q.value = 1.2;
-    cabLowThump.gain.value = 3;
-
-    const cabMidDip = this.ctx.createBiquadFilter();
-    cabMidDip.type = 'peaking';
-    cabMidDip.frequency.value = 550;
-    cabMidDip.Q.value = 0.9;
-    cabMidDip.gain.value = -2.5;
-
-    this.distToneFilter1 = this.ctx.createBiquadFilter();
-    this.distToneFilter1.type = 'lowpass';
-    this.distToneFilter1.Q.value = 1.4;
-
-    this.distToneFilter2 = this.ctx.createBiquadFilter();
-    this.distToneFilter2.type = 'lowpass';
-    this.distToneFilter2.Q.value = 0.7;
-
-    this.ampGateGain
-      .connect(distTightHP)
-      .connect(distPreMid)
-      .connect(this.distPreDrive)
-      .connect(distStage1)
-      .connect(distStage2)
-      .connect(cabLowThump)
-      .connect(cabMidDip)
-      .connect(this.distToneFilter1)
-      .connect(this.distToneFilter2)
-      .connect(this.distMonitorGain);
-
-    this.cleanMonitorGain.connect(outputLimiter);
-    this.crunchMonitorGain.connect(outputLimiter);
-    this.distMonitorGain.connect(outputLimiter);
-    outputLimiter.connect(this.masterMonitorGain);
-    this.masterMonitorGain.connect(this.ctx.destination);
+    // Branch 2: Modular Pedalboard Graph -> Speakers/Headphones
+    this.pedalboardGraph = new PedalboardGraph(this.ctx);
+    monoBus.connect(this.pedalboardGraph.input);
+    this.pedalboardGraph.output.connect(this.ctx.destination);
 
     this.applyLiveConfig(this.config);
     this.tick();
@@ -367,58 +213,8 @@ export class GuitarPitchEngine {
       this.ch2Gain.gain.setTargetAtTime(g2, now, 0.01);
     }
 
-    // Drive & Tone mapping
-    const drive = Math.max(0.05, Math.min(1, this.config.drive));
-    const tone = Math.max(0, Math.min(1, this.config.tone));
-    const cabCutoff = 2100 + tone * 3100; // 2100 Hz (dark warm) .. 5200 Hz (bright)
-
-    if (this.crunchDriveGain && this.crunchToneFilter) {
-      this.crunchDriveGain.gain.setTargetAtTime(1.5 + drive * 4.5, now, 0.015);
-      this.crunchToneFilter.frequency.setTargetAtTime(cabCutoff, now, 0.015);
-    }
-
-    if (this.distPreDrive && this.distToneFilter1 && this.distToneFilter2) {
-      // Scale pre-gain smoothly for classic rock to heavy metal sustain
-      this.distPreDrive.gain.setTargetAtTime(3.0 + drive * 11.0, now, 0.015);
-      this.distToneFilter1.frequency.setTargetAtTime(cabCutoff, now, 0.015);
-      this.distToneFilter2.frequency.setTargetAtTime(
-        Math.min(5600, cabCutoff * 1.12),
-        now,
-        0.015
-      );
-    }
-
-    if (
-      this.cleanMonitorGain &&
-      this.crunchMonitorGain &&
-      this.distMonitorGain &&
-      this.masterMonitorGain
-    ) {
-      const mode = this.config.monitorMode;
-      this.cleanMonitorGain.gain.setTargetAtTime(
-        mode === 'clean' ? 1.0 : 0,
-        now,
-        0.015
-      );
-      this.crunchMonitorGain.gain.setTargetAtTime(
-        mode === 'crunch' ? 0.52 : 0,
-        now,
-        0.015
-      );
-      this.distMonitorGain.gain.setTargetAtTime(
-        mode === 'distortion' ? 0.42 : 0,
-        now,
-        0.015
-      );
-      this.masterMonitorGain.gain.setTargetAtTime(
-        mode === 'off' ? 0 : this.config.monitorVolume,
-        now,
-        0.015
-      );
-    }
-
-    if (this.ampGateGain && !this.config.ampGateEnabled) {
-      this.ampGateGain.gain.setTargetAtTime(1, now, 0.015);
+    if (this.pedalboardGraph) {
+      this.pedalboardGraph.applyConfig(this.config.pedalboard);
     }
   }
 
@@ -427,6 +223,8 @@ export class GuitarPitchEngine {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.pedalboardGraph?.dispose();
+    this.pedalboardGraph = null;
     if (this.stream) {
       this.stream.getTracks().forEach((t) => t.stop());
       this.stream = null;
@@ -438,16 +236,6 @@ export class GuitarPitchEngine {
     this.analyser = null;
     this.ch1Gain = null;
     this.ch2Gain = null;
-    this.ampGateGain = null;
-    this.cleanMonitorGain = null;
-    this.crunchMonitorGain = null;
-    this.crunchDriveGain = null;
-    this.crunchToneFilter = null;
-    this.distMonitorGain = null;
-    this.distPreDrive = null;
-    this.distToneFilter1 = null;
-    this.distToneFilter2 = null;
-    this.masterMonitorGain = null;
     this.recentMidis = [];
     this.onUpdate(null, 0);
   }
@@ -463,26 +251,8 @@ export class GuitarPitchEngine {
     }
     const rms = Math.sqrt(sumSq / this.buffer.length);
 
-    // Smooth Noise Gate on High-Gain Amp Monitor to eliminate idle pickup hum
-    if (
-      this.ampGateGain &&
-      this.config.ampGateEnabled &&
-      (this.config.monitorMode === 'distortion' ||
-        this.config.monitorMode === 'crunch')
-    ) {
-      const nowMs = performance.now();
-      const openThreshold = this.config.noiseGate * 0.72;
-      if (rms >= openThreshold) {
-        this.gateHoldUntil = nowMs + 180; // 180ms hold so note tails don't chop off
-        this.ampGateGain.gain.setTargetAtTime(1, this.ctx.currentTime, 0.004);
-      } else if (nowMs > this.gateHoldUntil) {
-        this.ampGateGain.gain.setTargetAtTime(
-          0.0001,
-          this.ctx.currentTime,
-          0.035
-        );
-      }
-    }
+    // Feed dry RMS to the Noise Gate pedal in the pedalboard
+    this.pedalboardGraph?.tickRms(rms);
 
     if (rms < this.config.noiseGate) {
       this.recentMidis = [];

@@ -22,6 +22,7 @@ import { useGuitarAudioInput } from './hooks/useGuitarAudioInput';
 import { useYouTubePlayer } from './hooks/useYouTubePlayer';
 import { runCountIn } from './audio/metronome';
 import { AudioInterfaceBar } from './components/AudioInterfaceBar';
+import { PedalboardPanel } from './components/PedalboardPanel';
 import { FretboardXRay } from './components/FretboardXRay';
 import { FretboardDrillPanel } from './components/FretboardDrillPanel';
 import { YouTubePlayAlong } from './components/YouTubePlayAlong';
@@ -30,6 +31,7 @@ import { ShortcutsModal } from './components/ShortcutsModal';
 
 export default function App() {
   const [workspaceTab, setWorkspaceTab] = useState<AppWorkspaceTab>('xray');
+  const [pedalboardOpen, setPedalboardOpen] = useState(true);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   // Musical context (persisted & synced per song)
@@ -457,8 +459,13 @@ export default function App() {
 
       {/* Main Studio Workspace */}
       <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-4 px-4 py-4">
-        {/* Always-accessible USB Audio Interface / Microphone Bar */}
-        <AudioInterfaceBar audio={audio} />
+        {/* Always-accessible USB Audio Interface / Microphone Bar + Collapsible Modular Pedalboard */}
+        <AudioInterfaceBar
+          audio={audio}
+          pedalboardOpen={pedalboardOpen}
+          onTogglePedalboard={() => setPedalboardOpen((v) => !v)}
+        />
+        {pedalboardOpen && <PedalboardPanel audio={audio} songBpm={bpm} />}
 
         {/* Top Grid: YouTube Play-Along + Studio Rack (Tuner / Metronome / Notes) */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
