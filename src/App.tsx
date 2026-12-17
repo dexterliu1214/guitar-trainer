@@ -182,7 +182,7 @@ export default function App() {
 
   const stemActiveRef = useRef(false);
   const player = useYouTubePlayer(videoId, handleYouTubeTick);
-  const stem = useStemPlayer(videoId, handleStemTick);
+  const stem = useStemPlayer(handleStemTick);
 
   useEffect(() => {
     stemActiveRef.current = stem.stemModeActive;
@@ -457,32 +457,34 @@ export default function App() {
     [setMasteryMap]
   );
 
+  const hasPlayableSource = Boolean(videoId) || stem.stemModeActive;
+
   // Global guitarist keyboard shortcuts (ignored while typing in inputs)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
-      if (e.code === 'Space' && videoId) {
+      if (e.code === 'Space' && hasPlayableSource) {
         e.preventDefault();
         unifiedTogglePlay();
-      } else if (e.key === '[' && videoId) {
+      } else if (e.key === '[' && hasPlayableSource) {
         setLoopStart(activeCurrentTime);
-      } else if (e.key === ']' && videoId) {
+      } else if (e.key === ']' && hasPlayableSource) {
         setLoopEnd(activeCurrentTime);
-      } else if ((e.key === 'l' || e.key === 'L') && videoId) {
+      } else if ((e.key === 'l' || e.key === 'L') && hasPlayableSource) {
         if (loopStart !== null && loopEnd !== null && loopEnd > loopStart) {
           setLoopEnabled((v) => !v);
         }
-      } else if ((e.key === 'r' || e.key === 'R') && videoId) {
+      } else if ((e.key === 'r' || e.key === 'R') && hasPlayableSource) {
         if (loopStart !== null) triggerRestartFromA(false);
-      } else if (e.key === 'ArrowLeft' && videoId) {
+      } else if (e.key === 'ArrowLeft' && hasPlayableSource) {
         unifiedSeekTo(activeCurrentTime - 3);
-      } else if (e.key === 'ArrowRight' && videoId) {
+      } else if (e.key === 'ArrowRight' && hasPlayableSource) {
         unifiedSeekTo(activeCurrentTime + 3);
-      } else if (e.key === '-' && videoId) {
+      } else if (e.key === '-' && hasPlayableSource) {
         unifiedSetRate(activePlaybackRate - 0.05);
-      } else if ((e.key === '+' || e.key === '=') && videoId) {
+      } else if ((e.key === '+' || e.key === '=') && hasPlayableSource) {
         unifiedSetRate(activePlaybackRate + 0.05);
       }
     };
@@ -490,7 +492,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    videoId,
+    hasPlayableSource,
     activeCurrentTime,
     activePlaybackRate,
     loopStart,

@@ -4,6 +4,3 @@ dist-ssr
 *.local
 *.tsbuildinfo
 .DS_Store
-server/.venv
-server/cache
-server/__pycache__

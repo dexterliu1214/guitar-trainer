@@ -1,15 +1,17 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
-  Sparkles,
   Loader2,
-  RefreshCw,
-  Terminal,
+  Upload,
+  Download,
   VolumeX,
   Volume2,
   AlertCircle,
   Layers,
   Check,
   Copy,
+  ExternalLink,
+  Cpu,
+  Trash2,
 } from 'lucide-react';
 import {
   STEM_LABELS,
@@ -18,97 +20,78 @@ import {
 } from '../hooks/useStemPlayer';
 
 interface StemMixerPanelProps {
-  videoId: string;
-  videoTitle: string;
+  videoId: string | null;
   stem: UseStemPlayerReturn;
 }
 
-export function StemMixerPanel({
-  videoId,
-  videoTitle,
-  stem,
-}: StemMixerPanelProps) {
-  const [showSetupHelp, setShowSetupHelp] = useState(false);
-  const [copied, setCopied] = useState(false);
+export function StemMixerPanel({ videoId, stem }: StemMixerPanelProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [copiedYtDlp, setCopiedYtDlp] = useState(false);
+  const [copiedUrlHint, setCopiedUrlHint] = useState(false);
 
   const isWorking =
-    stem.jobStatus === 'downloading' || stem.jobStatus === 'separating';
+    stem.jobStatus === 'loading-model' || stem.jobStatus === 'separating';
   const hasStems = stem.availableStems.length > 0;
 
-  const guitarState = stem.mixer.guitar;
+  const guitarState = stem.mixer.other;
   const guitarQuickState = guitarState.muted
     ? 'mute'
     : guitarState.volume <= 0.4
       ? 'quiet'
       : 'full';
 
-  const handleCopyCmd = () => {
-    void navigator.clipboard?.writeText('./server/start.sh');
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+  const youtubeUrl = videoId
+    ? `https://www.youtube.com/watch?v=${videoId}`
+    : null;
+
+  const handleOpenCobalt = () => {
+    if (!youtubeUrl) return;
+    void navigator.clipboard?.writeText(youtubeUrl);
+    setCopiedUrlHint(true);
+    window.setTimeout(() => setCopiedUrlHint(false), 3500);
+    window.open('https://cobalt.tools/', '_blank', 'noopener,noreferrer');
+  };
+
+  const handleCopyYtDlp = () => {
+    if (!youtubeUrl) return;
+    const cmd = `yt-dlp -x --audio-format mp3 "${youtubeUrl}"`;
+    void navigator.clipboard?.writeText(cmd);
+    setCopiedYtDlp(true);
+    window.setTimeout(() => setCopiedYtDlp(false), 2000);
+  };
+
+  const handleFiles = (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    void stem.separateLocalFile(file);
   };
 
   return (
-    <div className="border-t border-zinc-800 bg-zinc-950/75 p-3 space-y-2.5">
-      {/* Header Row: AI Stem Status + Trigger / Mode Switch */}
+    <div className="border-t border-zinc-800 bg-zinc-950/75 p-3 space-y-3">
+      {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 text-xs font-bold text-zinc-100">
             <Layers className="h-3.5 w-3.5 text-amber-400" />
-            <span>AI 6 軌混音台（過濾原曲吉他）</span>
+            <span>純瀏覽器 AI 拆軌混音台（免後端 Server）</span>
           </div>
 
-          {stem.serverHealth.online ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              本機 Demucs 已連線 ({(stem.serverHealth.device || 'cpu').toUpperCase()})
+          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+            <Cpu className="h-3 w-3" />
+            {stem.accelerator === 'webgpu' ? 'WebGPU GPU 加速' : 'WASM 運算'}
+          </span>
+
+          {stem.loadedFileName && (
+            <span className="truncate max-w-[200px] rounded bg-zinc-900 border border-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300">
+              {stem.loadedFileName}
             </span>
-          ) : (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setShowSetupHelp((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-400 hover:border-amber-500/50 hover:text-amber-300 cursor-pointer"
-              >
-                <Terminal className="h-3 w-3" />
-                未偵測到本機 AI 服務（點看啟動方式）
-              </button>
-              <button
-                type="button"
-                onClick={() => void stem.checkServerHealth()}
-                className="rounded-md border border-zinc-800 bg-zinc-900 p-1 text-zinc-400 hover:text-zinc-200 cursor-pointer"
-                title="重新偵測本機 AI 分軌服務"
-              >
-                <RefreshCw className="h-3 w-3" />
-              </button>
-            </div>
           )}
         </div>
 
-        {/* Action Button or Mode Switch */}
+        {/* Mode Switch when stems loaded alongside YouTube */}
         <div className="flex items-center gap-1.5">
-          {!hasStems && (
-            <button
-              type="button"
-              disabled={!stem.serverHealth.online || isWorking}
-              onClick={() => void stem.startSeparation(videoId, videoTitle)}
-              className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 px-3 py-1.5 text-xs font-bold text-zinc-950 shadow-sm hover:from-amber-400 hover:to-orange-400 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-            >
-              {isWorking ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  <span>AI 分軌處理中…</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>AI 拆軌並過濾吉他</span>
-                </>
-              )}
-            </button>
-          )}
-
-          {hasStems && (
+          {hasStems && videoId && (
             <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">
               <button
                 type="button"
@@ -119,7 +102,7 @@ export function StemMixerPanel({
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                🎛️ AI 6 軌混音（可消吉他）
+                🎛️ AI 4 軌混音（可消吉他）
               </button>
               <button
                 type="button"
@@ -134,53 +117,139 @@ export function StemMixerPanel({
               </button>
             </div>
           )}
+
+          {hasStems && (
+            <>
+              <button
+                type="button"
+                onClick={stem.exportBackingTrackWav}
+                className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-cyan-300 hover:border-cyan-500/60 cursor-pointer"
+                title="將目前混音比例（例如無吉他伴奏）匯出為 WAV 存到電腦"
+              >
+                <Download className="h-3 w-3" />
+                匯出伴奏 WAV
+              </button>
+              <button
+                type="button"
+                onClick={stem.clearStems}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                title="移除已載入音軌"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Local Server Setup Helper */}
-      {showSetupHelp && !stem.serverHealth.online && (
-        <div className="rounded-lg border border-zinc-800 bg-zinc-900/90 p-3 text-xs space-y-2">
-          <p className="text-zinc-300">
-            在專案資料夾終端機啟動免費本機 AI 分軌服務（Mac Apple Silicon GPU 加速，拆一首歌約 20 秒且會永久快取）：
-          </p>
-          <div className="flex items-center justify-between gap-2 rounded-md border border-zinc-800 bg-zinc-950 px-3 py-1.5 font-mono text-[11px] text-amber-300">
-            <span>./server/start.sh</span>
-            <button
-              type="button"
-              onClick={handleCopyCmd}
-              className="flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-700 cursor-pointer"
-            >
-              {copied ? (
-                <>
-                  <Check className="h-3 w-3 text-emerald-400" /> 已複製
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3 w-3" /> 複製
-                </>
-              )}
-            </button>
+      {/* Step 1 Helper: Download YouTube MP3 Shortcut + Step 2: Drop MP3 for In-Browser WASM/WebGPU AI Separation */}
+      {!hasStems && !isWorking && (
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-stretch">
+          {youtubeUrl && (
+            <div className="md:col-span-5 rounded-lg border border-zinc-800 bg-zinc-900/70 p-3 flex flex-col justify-between gap-2">
+              <div className="space-y-1">
+                <div className="text-[11px] font-semibold text-zinc-200">
+                  步驟 1：先下載這支 YouTube 的 MP3
+                </div>
+                <p className="text-[10px] text-zinc-400 leading-relaxed">
+                  瀏覽器因跨網域安全限制無法直接抓 YouTube 音檔；點下方按鈕會自動複製網址並開下載頁：
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleOpenCobalt}
+                  className="flex items-center gap-1 rounded-md bg-zinc-800 border border-zinc-700 px-2.5 py-1.5 text-[11px] font-semibold text-amber-300 hover:border-amber-500/60 cursor-pointer"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>{copiedUrlHint ? '已複製網址！去貼上' : '複製網址並下載 MP3'}</span>
+                  <ExternalLink className="h-3 w-3 opacity-70" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyYtDlp}
+                  className="flex items-center gap-1 rounded-md bg-zinc-950 border border-zinc-800 px-2 py-1.5 text-[10px] text-zinc-300 hover:border-zinc-600 cursor-pointer"
+                  title="複製 Mac 終端機一行下載指令"
+                >
+                  {copiedYtDlp ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-400" /> 已複製 yt-dlp
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" /> 複製 yt-dlp 指令
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Local MP3/WAV Dropzone -> Pure Browser WebGPU/WASM AI */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              handleFiles(e.dataTransfer.files);
+            }}
+            onClick={() => fileInputRef.current?.click()}
+            className={`${
+              youtubeUrl ? 'md:col-span-7' : 'md:col-span-12'
+            } flex flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed p-3.5 text-center transition cursor-pointer ${
+              dragOver
+                ? 'border-amber-400 bg-amber-500/15'
+                : 'border-zinc-700 bg-zinc-900/50 hover:border-amber-500/60 hover:bg-zinc-900'
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="audio/*,.mp3,.wav,.m4a,.flac,.ogg"
+              className="hidden"
+              onChange={(e) => handleFiles(e.target.files)}
+            />
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+              <Upload className="h-4 w-4" />
+              <span>
+                {youtubeUrl
+                  ? '步驟 2：拖入剛下載的 MP3 / WAV，瀏覽器直接 AI 拆軌'
+                  : '拖入任意 MP3 / WAV / M4A 歌曲，純瀏覽器直接 AI 拆軌並降速跟彈'}
+              </span>
+            </div>
+            <p className="text-[10px] text-zinc-400">
+              使用 Meta HTDemucs ONNX（{stem.accelerator.toUpperCase()}）完全在你的電腦本機運算，檔案不上傳伺服器；首次載入模型約 172MB 會快取於瀏覽器。
+            </p>
           </div>
-          <p className="text-[11px] text-zinc-400">
-            若已在終端機啟動但線上 HTTPS 網頁仍被瀏覽器擋住（例如 Safari 阻擋混合內容），請直接改開本機同源網址（功能 100% 相同、免跨網域設定）：
-            <a
-              href="http://localhost:8765/"
-              className="ml-1.5 font-mono font-semibold text-emerald-400 underline hover:text-emerald-300"
-            >
-              http://localhost:8765/
-            </a>
-          </p>
         </div>
       )}
 
-      {/* Progress / Error Banner */}
+      {/* Progress Bar during Model Download or AI Inference */}
       {isWorking && (
-        <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          <Loader2 className="h-4 w-4 animate-spin shrink-0 text-amber-400" />
-          <span>{stem.progressText}</span>
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs text-amber-200">
+            <div className="flex items-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin shrink-0 text-amber-400" />
+              <span>{stem.progressText}</span>
+            </div>
+            <span className="font-mono font-bold text-amber-300 shrink-0">
+              {stem.progressPct}%
+            </span>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-950 border border-amber-500/20">
+            <div
+              className="h-full bg-gradient-to-r from-amber-500 to-orange-400 transition-all duration-200"
+              style={{ width: `${Math.max(3, stem.progressPct)}%` }}
+            />
+          </div>
         </div>
       )}
 
+      {/* Error */}
       {stem.jobError && (
         <div className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-950/50 px-3 py-2 text-xs text-rose-200">
           <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
@@ -188,10 +257,9 @@ export function StemMixerPanel({
         </div>
       )}
 
-      {/* 6-Channel Stem Mixer UI (when stems are ready & active) */}
+      {/* 4-Track AI Stem Mixer */}
       {hasStems && stem.stemModeActive && (
         <div className="space-y-2.5 pt-1">
-          {/* One-Click Guitar Removal Hero Strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
               {guitarState.muted ? (
@@ -199,13 +267,13 @@ export function StemMixerPanel({
               ) : (
                 <Volume2 className="h-4 w-4 text-amber-300" />
               )}
-              <span>原曲吉他過濾快速切換：</span>
+              <span>吉他 / 和聲軌過濾切換：</span>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  { id: 'mute', label: '🔇 完全過濾吉他 (0%)' },
+                  { id: 'mute', label: '🔇 完全過濾吉他/和聲 (0%)' },
                   { id: 'quiet', label: '🔉 小聲參考 (30%)' },
                   { id: 'full', label: '🔊 完整原聲 (100%)' },
                 ] as const
@@ -228,17 +296,16 @@ export function StemMixerPanel({
             </div>
           </div>
 
-          {/* 6 Independent Track Faders */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {STEM_ORDER.filter((name) => stem.availableStems.includes(name)).map(
               (name) => {
                 const meta = STEM_LABELS[name];
                 const ch = stem.mixer[name];
-                const isGuitar = name === 'guitar';
+                const isGuitar = name === 'other';
                 return (
                   <div
                     key={name}
-                    className={`rounded-lg border p-2 space-y-1.5 ${
+                    className={`rounded-lg border p-2.5 space-y-1.5 ${
                       isGuitar
                         ? 'border-amber-500/40 bg-amber-950/20'
                         : 'border-zinc-800 bg-zinc-900/80'

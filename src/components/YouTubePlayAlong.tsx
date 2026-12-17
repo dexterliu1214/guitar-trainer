@@ -193,15 +193,15 @@ export function YouTubePlayAlong({
         )}
       </div>
 
-      {/* Empty State when no video loaded */}
-      {!videoId && (
-        <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-zinc-950/40">
+      {/* Empty State when neither YouTube nor local audio stems are active */}
+      {!videoId && !stem.stemModeActive && (
+        <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-950/40">
           <div className="space-y-1">
             <p className="text-sm font-medium text-zinc-200">
-              貼上 YouTube 伴奏或吉他教學連結，就能邊降速循環、邊看下方指板即時透視！
+              貼上 YouTube 連結跟彈，或直接把電腦裡的 MP3 / WAV 拖進下方做純瀏覽器 AI 拆軌！
             </p>
             <p className="text-xs text-zinc-400">
-              手邊沒有連結？點右側捷徑直接找一支伴奏（會順便幫你切換好下方指板的對應調性與音階）：
+              也可直接點右側捷徑搜尋現成的無吉他伴奏（會順便切換下方指板的調性與音階）：
             </p>
           </div>
           <div className="flex flex-wrap gap-1.5 shrink-0">
@@ -222,48 +222,52 @@ export function YouTubePlayAlong({
         </div>
       )}
 
-      {/* Active YouTube Stage + Controls */}
-      {videoId && (
+      {/* Active Playback Stage (YouTube Video OR Local AI Stems standalone!) */}
+      {(videoId || stem.stemModeActive) && (
         <div className="grid grid-cols-1 lg:grid-cols-12">
-          {/* Video IFrame container (kept mounted even when collapsed so audio keeps playing!) */}
-          <div
-            className={`${
-              collapsed ? 'hidden' : 'lg:col-span-6'
-            } relative bg-black border-b lg:border-b-0 lg:border-r border-zinc-800`}
-          >
-            <div className="aspect-video w-full relative">
-              <div ref={player.containerRef} className="w-full h-full" />
+          {/* Video IFrame container (only when a YouTube videoId is loaded) */}
+          {videoId && (
+            <div
+              className={`${
+                collapsed ? 'hidden' : 'lg:col-span-6'
+              } relative bg-black border-b lg:border-b-0 lg:border-r border-zinc-800`}
+            >
+              <div className="aspect-video w-full relative">
+                <div ref={player.containerRef} className="w-full h-full" />
 
-              {/* Count-In Beat Overlay */}
-              {countInBeat !== null && (
-                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/75 backdrop-blur-xs">
-                  <span className="text-xs font-semibold uppercase tracking-widest text-amber-400">
-                    預備拍 Count-In
-                  </span>
-                  <span className="font-mono text-7xl font-bold text-white animate-pulse">
-                    {countInBeat}
-                  </span>
+                {/* Count-In Beat Overlay */}
+                {countInBeat !== null && (
+                  <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/75 backdrop-blur-xs">
+                    <span className="text-xs font-semibold uppercase tracking-widest text-amber-400">
+                      預備拍 Count-In
+                    </span>
+                    <span className="font-mono text-7xl font-bold text-white animate-pulse">
+                      {countInBeat}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {player.playerError && (
+                <div className="p-3 bg-rose-950/60 border-t border-rose-500/30 text-xs text-rose-200">
+                  {player.playerError}
                 </div>
               )}
             </div>
-
-            {player.playerError && (
-              <div className="p-3 bg-rose-950/60 border-t border-rose-500/30 text-xs text-rose-200">
-                {player.playerError}
-              </div>
-            )}
-          </div>
+          )}
 
           {/* Transport, A-B Loop & Speed Trainer Controls */}
           <div
             className={`${
-              collapsed ? 'lg:col-span-12' : 'lg:col-span-6'
+              !videoId || collapsed ? 'lg:col-span-12' : 'lg:col-span-6'
             } p-3.5 space-y-3.5 bg-zinc-900/50`}
           >
             {/* Title + Time */}
             <div className="flex items-center justify-between gap-2">
               <div className="truncate text-xs font-semibold text-zinc-200">
-                {player.videoTitle || `YouTube 影片 (${videoId})`}
+                {stem.stemModeActive && stem.loadedFileName
+                  ? `🎛️ ${stem.loadedFileName}（AI 4 軌模式）`
+                  : player.videoTitle || `YouTube 影片 (${videoId})`}
               </div>
               <div className="font-mono text-xs text-zinc-400 shrink-0">
                 <span className="text-zinc-100">
@@ -632,14 +636,8 @@ export function YouTubePlayAlong({
         </div>
       )}
 
-      {/* AI 6-Stem Mixer Bar (separate YouTube song & mute original guitar!) */}
-      {videoId && (
-        <StemMixerPanel
-          videoId={videoId}
-          videoTitle={player.videoTitle}
-          stem={stem}
-        />
-      )}
+      {/* Pure-Browser WebGPU/WASM AI 4-Stem Mixer (always accessible for MP3/WAV drop!) */}
+      <StemMixerPanel videoId={videoId} stem={stem} />
     </div>
   );
 }

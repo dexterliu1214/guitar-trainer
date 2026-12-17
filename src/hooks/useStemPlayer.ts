@@ -1,32 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DemucsSeparationResult } from 'demucs-web';
 
-export type StemName =
-  | 'guitar'
-  | 'vocals'
-  | 'drums'
-  | 'bass'
-  | 'piano'
-  | 'other';
+export type StemName = 'other' | 'vocals' | 'drums' | 'bass';
 
-export const STEM_ORDER: StemName[] = [
-  'guitar',
-  'vocals',
-  'drums',
-  'bass',
-  'piano',
-  'other',
-];
+export const STEM_ORDER: StemName[] = ['other', 'vocals', 'drums', 'bass'];
 
 export const STEM_LABELS: Record<
   StemName,
-  { zh: string; en: string; emoji: string; accent: string }
+  { zh: string; en: string; emoji: string; accent: string; note?: string }
 > = {
-  guitar: { zh: '吉他', en: 'Guitar', emoji: '🎸', accent: 'text-amber-300' },
+  other: {
+    zh: '吉他 / 和聲',
+    en: 'Guitar & Other',
+    emoji: '🎸',
+    accent: 'text-amber-300',
+    note: '電吉他與和弦樂器主軌',
+  },
   vocals: { zh: '人聲', en: 'Vocals', emoji: '🎤', accent: 'text-cyan-300' },
   drums: { zh: '鼓組', en: 'Drums', emoji: '🥁', accent: 'text-rose-300' },
   bass: { zh: '貝斯', en: 'Bass', emoji: '🔊', accent: 'text-indigo-300' },
-  piano: { zh: '鋼琴', en: 'Piano', emoji: '🎹', accent: 'text-emerald-300' },
-  other: { zh: '其他', en: 'Other', emoji: '✨', accent: 'text-zinc-300' },
 };
 
 export interface StemChannelState {
@@ -37,51 +29,34 @@ export interface StemChannelState {
 
 export type StemJobStatus =
   | 'idle'
-  | 'downloading'
+  | 'loading-model'
   | 'separating'
   | 'ready'
   | 'error';
 
-export interface StemServerHealth {
-  online: boolean;
-  model?: string;
-  device?: string;
-  cachedCount?: number;
-}
-
-function getInitialServerUrl(): string {
-  if (typeof window !== 'undefined') {
-    const { hostname, port, origin } = window.location;
-    if ((hostname === 'localhost' || hostname === '127.0.0.1') && port === '8765') {
-      return origin;
-    }
-  }
-  return 'http://localhost:8765';
-}
-
 function makeDefaultMixer(): Record<StemName, StemChannelState> {
   return {
-    // Guitar starts muted so the user can immediately play over a guitarless backing track!
-    guitar: { volume: 1, muted: true, solo: false },
+    // Mute Guitar/Other by default once AI separation finishes!
+    other: { volume: 1, muted: true, solo: false },
     vocals: { volume: 1, muted: false, solo: false },
     drums: { volume: 1, muted: false, solo: false },
     bass: { volume: 1, muted: false, solo: false },
-    piano: { volume: 1, muted: false, solo: false },
-    other: { volume: 1, muted: false, solo: false },
   };
 }
 
 export interface UseStemPlayerReturn {
-  serverUrl: string;
-  serverHealth: StemServerHealth;
-  checkServerHealth: () => Promise<void>;
+  accelerator: 'webgpu' | 'wasm';
+  loadedFileName: string | null;
   jobStatus: StemJobStatus;
+  progressPct: number;
   progressText: string;
   jobError: string | null;
   availableStems: StemName[];
   stemModeActive: boolean;
   setStemModeActive: (active: boolean) => void;
-  startSeparation: (videoId: string, title?: string) => Promise<void>;
+  separateLocalFile: (file: File) => Promise<void>;
+  exportBackingTrackWav: () => void;
+  clearStems: () => void;
   mixer: Record<StemName, StemChannelState>;
   setStemVolume: (stem: StemName, volume: number) => void;
   toggleStemMute: (stem: StemName) => void;
@@ -99,14 +74,12 @@ export interface UseStemPlayerReturn {
 }
 
 export function useStemPlayer(
-  videoId: string | null,
   onTimeTick?: (currentTime: number, isPlaying: boolean) => void
 ): UseStemPlayerReturn {
-  const [serverUrl, setServerUrl] = useState<string>(getInitialServerUrl);
-  const [serverHealth, setServerHealth] = useState<StemServerHealth>({
-    online: false,
-  });
+  const [accelerator, setAccelerator] = useState<'webgpu' | 'wasm'>('wasm');
+  const [loadedFileName, setLoadedFileName] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<StemJobStatus>('idle');
+  const [progressPct, setProgressPct] = useState(0);
   const [progressText, setProgressText] = useState('');
   const [jobError, setJobError] = useState<string | null>(null);
   const [availableStems, setAvailableStems] = useState<StemName[]>([]);
@@ -121,10 +94,25 @@ export function useStemPlayer(
   const [playbackRate, setPlaybackRate] = useState(1);
 
   const audioMapRef = useRef<Partial<Record<StemName, HTMLAudioElement>>>({});
+  const blobUrlsRef = useRef<string[]>([]);
+  const rawResultRef = useRef<DemucsSeparationResult | null>(null);
   const masterStemRef = useRef<StemName | null>(null);
-  const pollTimerRef = useRef<number | null>(null);
   const onTimeTickRef = useRef(onTimeTick);
   onTimeTickRef.current = onTimeTick;
+
+  useEffect(() => {
+    if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
+      const navGpu = (
+        navigator as Navigator & {
+          gpu?: { requestAdapter: () => Promise<unknown> };
+        }
+      ).gpu;
+      void navGpu
+        ?.requestAdapter()
+        .then((adapter) => setAccelerator(adapter ? 'webgpu' : 'wasm'))
+        .catch(() => setAccelerator('wasm'));
+    }
+  }, []);
 
   const cleanupAudioElements = useCallback(() => {
     Object.values(audioMapRef.current).forEach((el) => {
@@ -132,12 +120,21 @@ export function useStemPlayer(
       el.pause();
       el.src = '';
     });
+    blobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+    blobUrlsRef.current = [];
     audioMapRef.current = {};
+    rawResultRef.current = null;
     masterStemRef.current = null;
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(0);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupAudioElements();
+    };
+  }, [cleanupAudioElements]);
 
   const applyMixerVolumes = useCallback(
     (nextMixer: Record<StemName, StemChannelState>) => {
@@ -157,19 +154,17 @@ export function useStemPlayer(
     applyMixerVolumes(mixer);
   }, [mixer, applyMixerVolumes]);
 
-  const loadStemUrls = useCallback(
-    (stems: Record<string, string>, autoActivate = true) => {
-      cleanupAudioElements();
+  const mountStemUrls = useCallback(
+    (stems: Record<StemName, string>, knownDuration: number) => {
       const loadedNames: StemName[] = [];
 
       for (const name of STEM_ORDER) {
         const url = stems[name];
         if (!url) continue;
+        blobUrlsRef.current.push(url);
         const audio = new Audio();
-        audio.crossOrigin = 'anonymous';
         audio.preload = 'auto';
         audio.src = url;
-        // Preserve pitch when slowing down for guitar practice!
         const pitchAudio = audio as HTMLAudioElement & {
           preservesPitch?: boolean;
           webkitPreservesPitch?: boolean;
@@ -187,6 +182,7 @@ export function useStemPlayer(
         ? 'drums'
         : loadedNames[0] ?? null;
       masterStemRef.current = master;
+      setDuration(knownDuration);
 
       if (master && audioMapRef.current[master]) {
         const masterEl = audioMapRef.current[master]!;
@@ -204,179 +200,97 @@ export function useStemPlayer(
       const freshMixer = makeDefaultMixer();
       setMixer(freshMixer);
       applyMixerVolumes(freshMixer);
-      if (autoActivate && loadedNames.length > 0) {
-        setStemModeActive(true);
-      }
+      setStemModeActive(true);
     },
-    [cleanupAudioElements, playbackRate, applyMixerVolumes]
+    [playbackRate, applyMixerVolumes]
   );
 
-  const checkServerHealth = useCallback(async () => {
-    const candidates = Array.from(
-      new Set([
-        getInitialServerUrl(),
-        'http://localhost:8765',
-        'http://127.0.0.1:8765',
-      ])
-    );
-
-    for (const candidate of candidates) {
-      try {
-        const res = await fetch(`${candidate}/health`, {
-          signal: AbortSignal.timeout(2000),
-        });
-        if (!res.ok) continue;
-        const data = (await res.json()) as {
-          ok: boolean;
-          model?: string;
-          device?: string;
-          cachedCount?: number;
-        };
-        if (data.ok) {
-          setServerUrl(candidate);
-          setServerHealth({
-            online: true,
-            model: data.model,
-            device: data.device,
-            cachedCount: data.cachedCount,
-          });
-          return;
-        }
-      } catch {
-        // Try next candidate
-      }
-    }
-
-    setServerHealth({ online: false });
-  }, []);
-
-  useEffect(() => {
-    void checkServerHealth();
-    return () => {
-      if (pollTimerRef.current !== null) {
-        window.clearInterval(pollTimerRef.current);
-      }
+  const separateLocalFile = useCallback(
+    async (file: File) => {
       cleanupAudioElements();
-    };
-  }, [checkServerHealth, cleanupAudioElements]);
-
-  const stopPolling = useCallback(() => {
-    if (pollTimerRef.current !== null) {
-      window.clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-  }, []);
-
-  // When videoId changes, reset audio elements and auto-check if cached stems already exist!
-  useEffect(() => {
-    stopPolling();
-    cleanupAudioElements();
-    setStemModeActive(false);
-    setAvailableStems([]);
-    setJobStatus('idle');
-    setProgressText('');
-    setJobError(null);
-
-    if (!videoId || !serverHealth.online) return;
-
-    let cancelled = false;
-    void (async () => {
-      try {
-        const res = await fetch(`${serverUrl}/api/status/${videoId}`);
-        if (!res.ok || cancelled) return;
-        const data = (await res.json()) as {
-          status: StemJobStatus;
-          progressText?: string;
-          error?: string;
-          stems?: Record<string, string>;
-        };
-        if (cancelled) return;
-        if (data.status === 'ready' && data.stems) {
-          setJobStatus('ready');
-          setProgressText('已找到本機快取的 6 軌分離音檔！');
-          loadStemUrls(data.stems, false);
-        }
-      } catch {
-        // ignore
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [videoId, serverHealth.online]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const startSeparation = useCallback(
-    async (targetVideoId: string, title = '') => {
-      stopPolling();
+      setAvailableStems([]);
+      setStemModeActive(false);
+      setLoadedFileName(file.name);
       setJobError(null);
-      setJobStatus('downloading');
-      setProgressText('正在連線至本機 AI 分軌服務…');
+      setJobStatus('loading-model');
+      setProgressPct(2);
+      setProgressText('正在準備瀏覽器 AI 拆軌引擎…');
 
       try {
-        const res = await fetch(`${serverUrl}/api/separate`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ videoId: targetVideoId, title }),
+        const { separateAudioInBrowser } = await import(
+          '../audio/browserDemucs'
+        );
+        const res = await separateAudioInBrowser(file, {
+          onStatus: (phase, text, pct) => {
+            setJobStatus(phase === 'model' ? 'loading-model' : 'separating');
+            setProgressText(text);
+            setProgressPct(pct);
+          },
         });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        const data = (await res.json()) as {
-          status: StemJobStatus;
-          progressText?: string;
-          error?: string;
-          stems?: Record<string, string>;
-        };
-
-        setJobStatus(data.status);
-        setProgressText(data.progressText ?? '');
-
-        if (data.status === 'ready' && data.stems) {
-          loadStemUrls(data.stems, true);
-          return;
-        }
-
-        // Poll every 1.5s until ready or error
-        pollTimerRef.current = window.setInterval(async () => {
-          try {
-            const stRes = await fetch(
-              `${serverUrl}/api/status/${targetVideoId}`
-            );
-            if (!stRes.ok) return;
-            const st = (await stRes.json()) as {
-              status: StemJobStatus;
-              progressText?: string;
-              error?: string;
-              stems?: Record<string, string>;
-            };
-            setJobStatus(st.status);
-            setProgressText(st.progressText ?? '');
-            if (st.status === 'ready' && st.stems) {
-              stopPolling();
-              loadStemUrls(st.stems, true);
-              void checkServerHealth();
-            } else if (st.status === 'error') {
-              stopPolling();
-              setJobError(st.error || 'AI 分軌過程發生錯誤');
-            }
-          } catch {
-            // Keep polling briefly in case of transient hiccup
-          }
-        }, 1500);
+        setAccelerator(res.backend);
+        rawResultRef.current = res.rawResult;
+        mountStemUrls(res.stems, res.duration);
+        setJobStatus('ready');
+        setProgressPct(100);
+        setProgressText(
+          `純瀏覽器 ${res.backend.toUpperCase()} 拆軌完成！已預設靜音「吉他 / 和聲」軌。`
+        );
       } catch (err) {
         setJobStatus('error');
         setJobError(
           err instanceof Error
-            ? `無法連線本機 AI 分軌服務（請確認已執行 ./server/start.sh）：${err.message}`
-            : '無法連線本機 AI 分軌服務'
+            ? `瀏覽器 AI 拆軌失敗：${err.message}`
+            : '瀏覽器 AI 拆軌失敗，請確認檔案為有效 MP3 / WAV / M4A。'
         );
       }
     },
-    [serverUrl, stopPolling, loadStemUrls, checkServerHealth]
+    [cleanupAudioElements, mountStemUrls]
   );
 
-  // Synchronized transport controls across all 6 stems
+  const exportBackingTrackWav = useCallback(() => {
+    const raw = rawResultRef.current;
+    if (!raw) return;
+
+    void import('../audio/browserDemucs').then(({ encodeStereoWavBlob }) => {
+      const len = raw.drums.left.length;
+      const mixL = new Float32Array(len);
+      const mixR = new Float32Array(len);
+      const anySolo = STEM_ORDER.some((s) => mixer[s].solo);
+
+      for (const name of STEM_ORDER) {
+        const ch = mixer[name];
+        const audible = anySolo ? ch.solo : !ch.muted;
+        if (!audible || ch.volume <= 0) continue;
+        const track = raw[name];
+        const v = ch.volume;
+        for (let i = 0; i < len; i++) {
+          mixL[i] += track.left[i] * v;
+          mixR[i] += track.right[i] * v;
+        }
+      }
+
+      const blob = encodeStereoWavBlob(mixL, mixR);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const baseName = (loadedFileName || 'track').replace(/\.[^.]+$/, '');
+      a.href = url;
+      a.download = `${baseName}-guitarless-mix.wav`;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    });
+  }, [mixer, loadedFileName]);
+
+  const clearStems = useCallback(() => {
+    cleanupAudioElements();
+    setAvailableStems([]);
+    setStemModeActive(false);
+    setLoadedFileName(null);
+    setJobStatus('idle');
+    setProgressPct(0);
+    setProgressText('');
+    setJobError(null);
+  }, [cleanupAudioElements]);
+
   const play = useCallback(() => {
     const masterName = masterStemRef.current;
     if (!masterName) return;
@@ -425,7 +339,6 @@ export function useStemPlayer(
     setPlaybackRate(clamped);
   }, []);
 
-  // 50ms clock + phase-drift sync across all 6 stems
   useEffect(() => {
     if (!stemModeActive) return;
     let tickCount = 0;
@@ -441,7 +354,6 @@ export function useStemPlayer(
       setIsPlaying(playing);
       onTimeTickRef.current?.(t, playing);
 
-      // Re-align any slightly drifted stem every ~250ms
       tickCount++;
       if (playing && tickCount % 5 === 0) {
         Object.entries(audioMapRef.current).forEach(([name, el]) => {
@@ -459,7 +371,7 @@ export function useStemPlayer(
   const setStemVolume = useCallback((stem: StemName, volume: number) => {
     setMixer((prev) => ({
       ...prev,
-      [stem]: { ...prev[stem], volume, muted: volume === 0 ? true : false },
+      [stem]: { ...prev[stem], volume, muted: volume === 0 },
     }));
   }, []);
 
@@ -481,9 +393,9 @@ export function useStemPlayer(
     (mode: 'mute' | 'quiet' | 'full') => {
       setMixer((prev) => ({
         ...prev,
-        guitar:
+        other:
           mode === 'mute'
-            ? { ...prev.guitar, muted: true, solo: false }
+            ? { ...prev.other, muted: true, solo: false }
             : mode === 'quiet'
               ? { volume: 0.3, muted: false, solo: false }
               : { volume: 1, muted: false, solo: false },
@@ -493,16 +405,18 @@ export function useStemPlayer(
   );
 
   return {
-    serverUrl,
-    serverHealth,
-    checkServerHealth,
+    accelerator,
+    loadedFileName,
     jobStatus,
+    progressPct,
     progressText,
     jobError,
     availableStems,
     stemModeActive,
     setStemModeActive,
-    startSeparation,
+    separateLocalFile,
+    exportBackingTrackWav,
+    clearStems,
     mixer,
     setStemVolume,
     toggleStemMute,
