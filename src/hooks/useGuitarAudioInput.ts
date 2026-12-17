@@ -17,6 +17,9 @@ export interface GuitarAudioInputState {
   noiseGate: number;
   monitorMode: AmpMonitorMode;
   monitorVolume: number;
+  drive: number;
+  tone: number;
+  ampGateEnabled: boolean;
   livePitch: DetectedPitch | null;
   lastPitch: DetectedPitch | null;
   inputLevel: number; // 0..100
@@ -28,6 +31,9 @@ export interface GuitarAudioInputState {
   setNoiseGate: (gate: number) => void;
   setMonitorMode: (mode: AmpMonitorMode) => void;
   setMonitorVolume: (vol: number) => void;
+  setDrive: (drive: number) => void;
+  setTone: (tone: number) => void;
+  setAmpGateEnabled: (enabled: boolean) => void;
 }
 
 export function useGuitarAudioInput(): GuitarAudioInputState {
@@ -39,6 +45,9 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
   const [noiseGate, setNoiseGateState] = useState(0.01);
   const [monitorMode, setMonitorModeState] = useState<AmpMonitorMode>('off');
   const [monitorVolume, setMonitorVolumeState] = useState(0.55);
+  const [drive, setDriveState] = useState(0.68);
+  const [tone, setToneState] = useState(0.55);
+  const [ampGateEnabled, setAmpGateEnabledState] = useState(true);
   const [livePitch, setLivePitch] = useState<DetectedPitch | null>(null);
   const [lastPitch, setLastPitch] = useState<DetectedPitch | null>(null);
   const [inputLevel, setInputLevel] = useState(0);
@@ -50,6 +59,9 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
     noiseGate: 0.01,
     monitorMode: 'off' as AmpMonitorMode,
     monitorVolume: 0.55,
+    drive: 0.68,
+    tone: 0.55,
+    ampGateEnabled: true,
   });
 
   const refreshDevices = useCallback(async () => {
@@ -109,9 +121,11 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
           noiseGate: configRef.current.noiseGate,
           monitorMode: configRef.current.monitorMode,
           monitorVolume: configRef.current.monitorVolume,
+          drive: configRef.current.drive,
+          tone: configRef.current.tone,
+          ampGateEnabled: configRef.current.ampGateEnabled,
         });
         setIsListening(true);
-        // After permission grant, device labels become visible (e.g. Scarlett 2i2 USB)
         await refreshDevices();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -161,6 +175,24 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
     engineRef.current?.applyLiveConfig({ monitorVolume: vol });
   }, []);
 
+  const setDrive = useCallback((val: number) => {
+    setDriveState(val);
+    configRef.current.drive = val;
+    engineRef.current?.applyLiveConfig({ drive: val });
+  }, []);
+
+  const setTone = useCallback((val: number) => {
+    setToneState(val);
+    configRef.current.tone = val;
+    engineRef.current?.applyLiveConfig({ tone: val });
+  }, []);
+
+  const setAmpGateEnabled = useCallback((enabled: boolean) => {
+    setAmpGateEnabledState(enabled);
+    configRef.current.ampGateEnabled = enabled;
+    engineRef.current?.applyLiveConfig({ ampGateEnabled: enabled });
+  }, []);
+
   return {
     isListening,
     error,
@@ -170,6 +202,9 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
     noiseGate,
     monitorMode,
     monitorVolume,
+    drive,
+    tone,
+    ampGateEnabled,
     livePitch,
     lastPitch,
     inputLevel,
@@ -181,5 +216,8 @@ export function useGuitarAudioInput(): GuitarAudioInputState {
     setNoiseGate,
     setMonitorMode,
     setMonitorVolume,
+    setDrive,
+    setTone,
+    setAmpGateEnabled,
   };
 }
