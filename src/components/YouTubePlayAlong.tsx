@@ -637,7 +637,11 @@ export function YouTubePlayAlong({
       )}
 
       {/* Pure-Browser WebGPU/WASM AI 4-Stem Mixer (always accessible for MP3/WAV drop!) */}
-      <StemMixerPanel videoId={videoId} stem={stem} />
+      <StemMixerPanel
+        videoId={videoId}
+        videoTitle={player.videoTitle}
+        stem={stem}
+      />
     </div>
   );
 }

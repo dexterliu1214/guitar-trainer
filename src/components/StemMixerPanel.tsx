@@ -12,6 +12,8 @@ import {
   ExternalLink,
   Cpu,
   Trash2,
+  Search,
+  Terminal,
 } from 'lucide-react';
 import {
   STEM_LABELS,
@@ -21,14 +23,18 @@ import {
 
 interface StemMixerPanelProps {
   videoId: string | null;
+  videoTitle: string;
   stem: UseStemPlayerReturn;
 }
 
-export function StemMixerPanel({ videoId, stem }: StemMixerPanelProps) {
+export function StemMixerPanel({
+  videoId,
+  videoTitle,
+  stem,
+}: StemMixerPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [copiedYtDlp, setCopiedYtDlp] = useState(false);
-  const [copiedUrlHint, setCopiedUrlHint] = useState(false);
 
   const isWorking =
     stem.jobStatus === 'loading-model' || stem.jobStatus === 'separating';
@@ -45,21 +51,17 @@ export function StemMixerPanel({ videoId, stem }: StemMixerPanelProps) {
     ? `https://www.youtube.com/watch?v=${videoId}`
     : null;
 
-  const handleOpenCobalt = () => {
-    if (!youtubeUrl) return;
-    void navigator.clipboard?.writeText(youtubeUrl);
-    setCopiedUrlHint(true);
-    window.setTimeout(() => setCopiedUrlHint(false), 3500);
-    window.open('https://cobalt.tools/', '_blank', 'noopener,noreferrer');
-  };
-
   const handleCopyYtDlp = () => {
     if (!youtubeUrl) return;
-    const cmd = `yt-dlp -x --audio-format mp3 "${youtubeUrl}"`;
+    const cmd = `yt-dlp -x --audio-format mp3 -o "$HOME/Downloads/%(title)s.%(ext)s" "${youtubeUrl}"`;
     void navigator.clipboard?.writeText(cmd);
     setCopiedYtDlp(true);
-    window.setTimeout(() => setCopiedYtDlp(false), 2000);
+    window.setTimeout(() => setCopiedYtDlp(false), 2500);
   };
+
+  const guitarlessSearchUrl = videoTitle
+    ? `https://www.youtube.com/results?search_query=${encodeURIComponent(`${videoTitle} guitar backing track no guitar`)}`
+    : 'https://www.youtube.com/results?search_query=rock+guitar+backing+track+no+guitar';
 
   const handleFiles = (files: FileList | null) => {
     const file = files?.[0];
@@ -149,38 +151,42 @@ export function StemMixerPanel({ videoId, stem }: StemMixerPanelProps) {
             <div className="md:col-span-5 rounded-lg border border-zinc-800 bg-zinc-900/70 p-3 flex flex-col justify-between gap-2">
               <div className="space-y-1">
                 <div className="text-[11px] font-semibold text-zinc-200">
-                  步驟 1：先下載這支 YouTube 的 MP3
+                  步驟 1：取得這首歌的 MP3（或找現成無吉他伴奏）
                 </div>
                 <p className="text-[10px] text-zinc-400 leading-relaxed">
-                  瀏覽器因跨網域安全限制無法直接抓 YouTube 音檔；點下方按鈕會自動複製網址並開下載頁：
+                  YouTube 近年封鎖多數公開網頁下載站；在 Mac 終端機貼上 `yt-dlp` 指令最穩，2 秒存到「下載項目」再拖到右側即可：
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={handleOpenCobalt}
-                  className="flex items-center gap-1 rounded-md bg-zinc-800 border border-zinc-700 px-2.5 py-1.5 text-[11px] font-semibold text-amber-300 hover:border-amber-500/60 cursor-pointer"
-                >
-                  <Download className="h-3 w-3" />
-                  <span>{copiedUrlHint ? '已複製網址！去貼上' : '複製網址並下載 MP3'}</span>
-                  <ExternalLink className="h-3 w-3 opacity-70" />
-                </button>
-                <button
-                  type="button"
                   onClick={handleCopyYtDlp}
-                  className="flex items-center gap-1 rounded-md bg-zinc-950 border border-zinc-800 px-2 py-1.5 text-[10px] text-zinc-300 hover:border-zinc-600 cursor-pointer"
-                  title="複製 Mac 終端機一行下載指令"
+                  className="flex items-center gap-1 rounded-md bg-zinc-800 border border-zinc-700 px-2.5 py-1.5 text-[11px] font-semibold text-amber-300 hover:border-amber-500/60 cursor-pointer"
+                  title="複製 Mac 終端機下載指令，直接存成 MP3 到下載資料夾"
                 >
                   {copiedYtDlp ? (
                     <>
-                      <Check className="h-3 w-3 text-emerald-400" /> 已複製 yt-dlp
+                      <Check className="h-3 w-3 text-emerald-400" /> 已複製指令！貼到終端機執行
                     </>
                   ) : (
                     <>
-                      <Copy className="h-3 w-3" /> 複製 yt-dlp 指令
+                      <Terminal className="h-3 w-3" />
+                      <Copy className="h-3 w-3" />
+                      <span>複製 yt-dlp 下載 MP3 指令</span>
                     </>
                   )}
                 </button>
+                <a
+                  href={guitarlessSearchUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md bg-zinc-950 border border-zinc-800 px-2 py-1.5 text-[10px] text-zinc-300 hover:border-amber-500/50 hover:text-amber-200"
+                  title="直接搜尋這首歌的無吉他伴奏版本，免下載直接跟彈"
+                >
+                  <Search className="h-3 w-3" />
+                  <span>搜無吉他伴奏</span>
+                  <ExternalLink className="h-2.5 w-2.5 opacity-60" />
+                </a>
               </div>
             </div>
           )}
