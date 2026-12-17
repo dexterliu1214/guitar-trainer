@@ -1,11 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Guitar,
-  Keyboard,
-  Radar,
-  Target,
-  Sparkles,
-} from 'lucide-react';
+import { Guitar, Keyboard, Radar, Target, Sparkles } from 'lucide-react';
 import type {
   AppWorkspaceTab,
   LoopSection,
@@ -21,19 +15,22 @@ import { useLocalStorage } from './hooks/useLocalStorage';
 import { useGuitarAudioInput } from './hooks/useGuitarAudioInput';
 import { useYouTubePlayer } from './hooks/useYouTubePlayer';
 import { useStemPlayer } from './hooks/useStemPlayer';
-import { useTabAudioCapture } from './hooks/useTabAudioCapture';
 import { useLiveTabStemStream } from './hooks/useLiveTabStemStream';
 import { runCountIn } from './audio/metronome';
 import { AudioInterfaceBar } from './components/AudioInterfaceBar';
 import { PedalboardPanel } from './components/PedalboardPanel';
 import { FretboardXRay } from './components/FretboardXRay';
 import { FretboardDrillPanel } from './components/FretboardDrillPanel';
-import { YouTubePlayAlong } from './components/YouTubePlayAlong';
+import {
+  YouTubePlayAlong,
+  type PlayAlongMode,
+} from './components/YouTubePlayAlong';
 import { StudioSidebar } from './components/StudioSidebar';
 import { ShortcutsModal } from './components/ShortcutsModal';
 
 export default function App() {
   const [workspaceTab, setWorkspaceTab] = useState<AppWorkspaceTab>('xray');
+  const [playAlongMode, setPlayAlongMode] = useState<PlayAlongMode>('youtube');
   const [pedalboardOpen, setPedalboardOpen] = useState(true);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -59,7 +56,7 @@ export default function App() {
     {}
   );
 
-  // Active YouTube state
+  // Active YouTube & Loop state
   const [videoId, setVideoId] = useState<string | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [loopStart, setLoopStart] = useState<number | null>(null);
@@ -76,10 +73,9 @@ export default function App() {
     loopsPerStep: 2,
   });
 
-  // Shared Audio Interface / Microphone Pitch Engine
+  // Shared Audio Interface / Microphone Pitch Engine + Modular Pedalboard
   const audio = useGuitarAudioInput();
 
-  // Refs for tight loop tick callback without stale closures
   const loopStateRef = useRef({
     loopEnabled,
     loopStart,
@@ -166,32 +162,20 @@ export default function App() {
     [triggerRestartFromA]
   );
 
-  const stemActiveRef = useRef(false);
-  const captureAutoStopEndRef = useRef<number | null>(null);
-  const savedMonitorBeforeCaptureRef = useRef(false);
-  const tabCapture = useTabAudioCapture();
+  const modeRef = useRef<PlayAlongMode>(playAlongMode);
+  modeRef.current = playAlongMode;
 
   const handleYouTubeTick = useCallback(
     (time: number, isPlaying: boolean) => {
-      // Auto-stop streaming capture when YouTube reaches Loop Point B!
-      if (
-        captureAutoStopEndRef.current !== null &&
-        isPlaying &&
-        time >= captureAutoStopEndRef.current
-      ) {
-        captureAutoStopEndRef.current = null;
-        void tabCapture.stopAndFinalize();
-        return;
-      }
-      if (stemActiveRef.current) return;
+      if (modeRef.current !== 'youtube') return;
       handleTimeTick(time, isPlaying);
     },
-    [handleTimeTick, tabCapture]
+    [handleTimeTick]
   );
 
   const handleStemTick = useCallback(
     (time: number, isPlaying: boolean) => {
-      if (!stemActiveRef.current) return;
+      if (modeRef.current !== 'local-file') return;
       handleTimeTick(time, isPlaying);
     },
     [handleTimeTick]
@@ -200,110 +184,66 @@ export default function App() {
   const player = useYouTubePlayer(videoId, handleYouTubeTick);
   const stem = useStemPlayer(handleStemTick);
   const liveStream = useLiveTabStemStream(stem.mixer, () => {
-    // Pause embedded YouTube player so its audio never overlaps with the live-streamed external tab
     player.pause();
     stem.pause();
   });
 
-  const handleStartTabCapture = useCallback(() => {
-    if (!videoId) return;
-    const hasAB =
-      loopStart !== null && loopEnd !== null && loopEnd > loopStart;
-    const label = player.videoTitle
-      ? `${player.videoTitle}（擷取段落）`
-      : `YouTube 擷取 (${videoId})`;
+  // Strict source isolation when switching between the 3 Play-Along modes
+  const handleChangePlayAlongMode = useCallback(
+    (nextMode: PlayAlongMode) => {
+      if (nextMode === playAlongMode) return;
+      cancelCountInRef.current?.();
+      setCountInBeat(null);
 
-    // Pause guitar amp monitor temporarily during tab capture so guitar doesn't bleed into tab audio
-    savedMonitorBeforeCaptureRef.current = audio.pedalboard.monitorEnabled;
-    if (audio.pedalboard.monitorEnabled) {
-      audio.setMonitorEnabled(false);
-    }
-
-    // Pause YouTube while user picks Chrome share dialog / loads model
-    player.pause();
-    if (hasAB && loopStart !== null) {
-      player.seekTo(loopStart);
-    }
-
-    void tabCapture.startStreamingCapture({
-      label,
-      onReadyToPlayYouTube: () => {
-        player.setMuted(false);
-        player.setRate(1);
-        if (hasAB && loopStart !== null && loopEnd !== null) {
-          captureAutoStopEndRef.current = loopEnd;
-          player.seekTo(loopStart);
-        } else {
-          captureAutoStopEndRef.current = null;
-        }
-        player.play();
-      },
-      onStoppedOrCancelled: () => {
-        captureAutoStopEndRef.current = null;
+      // Pause/stop inactive audio sources so two sources never overlap!
+      if (nextMode !== 'youtube') {
         player.pause();
-        if (savedMonitorBeforeCaptureRef.current) {
-          audio.setMonitorEnabled(true);
-          savedMonitorBeforeCaptureRef.current = false;
-        }
-      },
-      onFinalized: (output, finalLabel) => {
-        // Reset loop markers cleanly to the captured clip's own timeline (0 .. clip duration)
-        setLoopEnabled(false);
-        setLoopStart(null);
-        setLoopEnd(null);
-        stem.loadSeparatedOutput(output, finalLabel);
-      },
-    });
-  }, [videoId, loopStart, loopEnd, player, audio, tabCapture, stem]);
-
-  useEffect(() => {
-    stemActiveRef.current = stem.stemModeActive;
-    if (stem.stemModeActive) {
-      // Mute YouTube video so audio comes purely from 6-stem AI mixer, while video stays visually synced
-      player.setMuted(true);
-      if (player.currentTime > 0 && stem.currentTime === 0) {
-        stem.seekTo(player.currentTime);
+      } else {
+        player.setMuted(false);
       }
-      if (player.isPlaying) {
-        stem.play();
+      if (nextMode !== 'local-file') {
+        stem.pause();
       }
-    } else {
-      stem.pause();
-      player.setMuted(false);
-    }
-  }, [stem.stemModeActive]); // eslint-disable-line react-hooks/exhaustive-deps
+      if (nextMode !== 'live-stream' && liveStream.phase !== 'idle') {
+        liveStream.stopLiveStream();
+      }
 
-  const activeCurrentTime = stem.stemModeActive
+      // Reset loop points cleanly when switching between YouTube & Local File timelines
+      setLoopEnabled(false);
+      setLoopStart(null);
+      setLoopEnd(null);
+      setLoopRepCount(0);
+      setPlayAlongMode(nextMode);
+    },
+    [playAlongMode, player, stem, liveStream]
+  );
+
+  const isLocalFileMode = playAlongMode === 'local-file';
+  const activeCurrentTime = isLocalFileMode
     ? stem.currentTime
     : player.currentTime;
-  const activeDuration =
-    stem.stemModeActive && stem.duration > 0 ? stem.duration : player.duration;
-  const activeIsPlaying = stem.stemModeActive
-    ? stem.isPlaying
-    : player.isPlaying;
-  const activePlaybackRate = stem.stemModeActive
+  const activeDuration = isLocalFileMode ? stem.duration : player.duration;
+  const activeIsPlaying = isLocalFileMode ? stem.isPlaying : player.isPlaying;
+  const activePlaybackRate = isLocalFileMode
     ? stem.playbackRate
     : player.playbackRate;
 
   const unifiedPlay = useCallback(() => {
-    if (stem.stemModeActive) {
+    if (playAlongMode === 'local-file') {
       stem.play();
-      player.setMuted(true);
-      player.seekTo(stem.currentTime);
-      player.play();
-    } else {
+    } else if (playAlongMode === 'youtube') {
+      player.setMuted(false);
       player.play();
     }
-  }, [stem, player]);
+  }, [playAlongMode, stem, player]);
 
   const unifiedPause = useCallback(() => {
-    if (stem.stemModeActive) {
+    if (playAlongMode === 'local-file') {
       stem.pause();
-      player.pause();
-    } else {
+    } else if (playAlongMode === 'youtube') {
       player.pause();
     }
-  }, [stem, player]);
+  }, [playAlongMode, stem, player]);
 
   const unifiedTogglePlay = useCallback(() => {
     if (activeIsPlaying) {
@@ -315,26 +255,24 @@ export default function App() {
 
   const unifiedSeekTo = useCallback(
     (seconds: number) => {
-      if (stem.stemModeActive) {
+      if (playAlongMode === 'local-file') {
         stem.seekTo(seconds);
-        player.seekTo(seconds);
-      } else {
+      } else if (playAlongMode === 'youtube') {
         player.seekTo(seconds);
       }
     },
-    [stem, player]
+    [playAlongMode, stem, player]
   );
 
   const unifiedSetRate = useCallback(
     (rate: number) => {
-      if (stem.stemModeActive) {
+      if (playAlongMode === 'local-file') {
         stem.setRate(rate);
-        player.setRate(rate);
-      } else {
+      } else if (playAlongMode === 'youtube') {
         player.setRate(rate);
       }
     },
-    [stem, player]
+    [playAlongMode, stem, player]
   );
 
   useEffect(() => {
@@ -381,7 +319,6 @@ export default function App() {
     [savedSongs, videoId]
   );
 
-  // Sync video title & musical metadata back to savedSongs
   const upsertCurrentSong = useCallback(
     (patch: Partial<SavedSong>) => {
       if (!videoId) return;
@@ -464,16 +401,12 @@ export default function App() {
   };
 
   const handleSelectSavedSong = (song: SavedSong) => {
-    cancelCountInRef.current?.();
-    setCountInBeat(null);
+    handleChangePlayAlongMode('youtube');
     setVideoId(song.videoId);
     setSongKey(song.key);
     setScaleId(song.scale);
     setBpm(song.bpm);
     setTuningId(song.tuning);
-    setLoopEnabled(false);
-    setLoopStart(null);
-    setLoopEnd(null);
   };
 
   const handleDeleteSavedSong = (id: string) => {
@@ -529,34 +462,36 @@ export default function App() {
     [setMasteryMap]
   );
 
-  const hasPlayableSource = Boolean(videoId) || stem.stemModeActive;
+  const hasTransportSource =
+    (playAlongMode === 'youtube' && Boolean(videoId)) ||
+    (playAlongMode === 'local-file' && stem.availableStems.length > 0);
 
-  // Global guitarist keyboard shortcuts (ignored while typing in inputs)
+  // Global guitarist keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
-      if (e.code === 'Space' && hasPlayableSource) {
+      if (e.code === 'Space' && hasTransportSource) {
         e.preventDefault();
         unifiedTogglePlay();
-      } else if (e.key === '[' && hasPlayableSource) {
+      } else if (e.key === '[' && hasTransportSource) {
         setLoopStart(activeCurrentTime);
-      } else if (e.key === ']' && hasPlayableSource) {
+      } else if (e.key === ']' && hasTransportSource) {
         setLoopEnd(activeCurrentTime);
-      } else if ((e.key === 'l' || e.key === 'L') && hasPlayableSource) {
+      } else if ((e.key === 'l' || e.key === 'L') && hasTransportSource) {
         if (loopStart !== null && loopEnd !== null && loopEnd > loopStart) {
           setLoopEnabled((v) => !v);
         }
-      } else if ((e.key === 'r' || e.key === 'R') && hasPlayableSource) {
+      } else if ((e.key === 'r' || e.key === 'R') && hasTransportSource) {
         if (loopStart !== null) triggerRestartFromA(false);
-      } else if (e.key === 'ArrowLeft' && hasPlayableSource) {
+      } else if (e.key === 'ArrowLeft' && hasTransportSource) {
         unifiedSeekTo(activeCurrentTime - 3);
-      } else if (e.key === 'ArrowRight' && hasPlayableSource) {
+      } else if (e.key === 'ArrowRight' && hasTransportSource) {
         unifiedSeekTo(activeCurrentTime + 3);
-      } else if (e.key === '-' && hasPlayableSource) {
+      } else if (e.key === '-' && hasTransportSource) {
         unifiedSetRate(activePlaybackRate - 0.05);
-      } else if ((e.key === '+' || e.key === '=') && hasPlayableSource) {
+      } else if ((e.key === '+' || e.key === '=') && hasTransportSource) {
         unifiedSetRate(activePlaybackRate + 0.05);
       }
     };
@@ -564,7 +499,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    hasPlayableSource,
+    hasTransportSource,
     activeCurrentTime,
     activePlaybackRate,
     loopStart,
@@ -590,7 +525,7 @@ export default function App() {
                   RiffLab
                 </h1>
                 <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                  電吉他指板透視 × YouTube 練琴台
+                  電吉他指板透視 × 效果器盤 × AI 消吉他
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400">
@@ -643,7 +578,7 @@ export default function App() {
 
       {/* Main Studio Workspace */}
       <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-4 px-4 py-4">
-        {/* Always-accessible USB Audio Interface / Microphone Bar + Collapsible Modular Pedalboard */}
+        {/* USB Audio Interface Bar + Collapsible Modular Pedalboard */}
         <AudioInterfaceBar
           audio={audio}
           pedalboardOpen={pedalboardOpen}
@@ -651,16 +586,16 @@ export default function App() {
         />
         {pedalboardOpen && <PedalboardPanel audio={audio} songBpm={bpm} />}
 
-        {/* Top Grid: YouTube Play-Along + Studio Rack (Tuner / Metronome / Notes) */}
+        {/* Top Grid: 3-Mode Play-Along Workspace + Studio Rack */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
           <div className="xl:col-span-8">
             <YouTubePlayAlong
+              mode={playAlongMode}
+              onChangeMode={handleChangePlayAlongMode}
               videoId={videoId}
               player={player}
               stem={stem}
-              tabCapture={tabCapture}
               liveStream={liveStream}
-              onStartTabCapture={handleStartTabCapture}
               activeCurrentTime={activeCurrentTime}
               activeDuration={activeDuration}
               activeIsPlaying={activeIsPlaying}

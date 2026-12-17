@@ -67,6 +67,7 @@ export interface UseLiveTabStemStreamReturn {
   lastInferMs: number;
   sourceLabel: string | null;
   sourceSuppressed: boolean | null;
+  previewStream: MediaStream | null;
   error: string | null;
   startLiveStream: () => Promise<void>;
   stopLiveStream: () => void;
@@ -108,6 +109,7 @@ export function useLiveTabStemStream(
   const [sourceSuppressed, setSourceSuppressed] = useState<boolean | null>(
     null
   );
+  const [previewStream, setPreviewStream] = useState<MediaStream | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const streamRef = useRef<MediaStream | null>(null);
@@ -156,6 +158,7 @@ export function useLiveTabStemStream(
     setStatusPct(0);
     setSourceLabel(null);
     setSourceSuppressed(null);
+    setPreviewStream(null);
   }, []);
 
   useEffect(() => {
@@ -235,10 +238,13 @@ export function useLiveTabStemStream(
     setSourceSuppressed(suppressed);
 
     streamRef.current = stream;
+    const videoTracks = stream.getVideoTracks();
+    // Video-only MediaStream for silent live preview inside RiffLab (never carries audio!)
+    setPreviewStream(
+      videoTracks.length > 0 ? new MediaStream(videoTracks) : null
+    );
     const label =
-      stream.getVideoTracks()[0]?.label ||
-      audioTracks[0]?.label ||
-      '外部音樂分頁';
+      videoTracks[0]?.label || audioTracks[0]?.label || '外部音樂分頁';
     setSourceLabel(label);
 
     try {
@@ -345,6 +351,7 @@ export function useLiveTabStemStream(
     lastInferMs,
     sourceLabel,
     sourceSuppressed,
+    previewStream,
     error,
     startLiveStream,
     stopLiveStream,
