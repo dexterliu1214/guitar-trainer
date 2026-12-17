@@ -12,6 +12,8 @@ interface YTPlayerInstance {
   getDuration: () => number;
   getPlayerState: () => number;
   getVideoData: () => { title?: string; video_id?: string };
+  mute: () => void;
+  unMute: () => void;
   destroy: () => void;
 }
 
@@ -83,6 +85,7 @@ export interface UseYouTubePlayerReturn {
   togglePlay: () => void;
   seekTo: (seconds: number) => void;
   setRate: (rate: number) => void;
+  setMuted: (muted: boolean) => void;
 }
 
 export function useYouTubePlayer(
@@ -247,6 +250,14 @@ export function useYouTubePlayer(
     setPlaybackRate(clamped);
   }, []);
 
+  const setMuted = useCallback((muted: boolean) => {
+    if (muted) {
+      playerRef.current?.mute?.();
+    } else {
+      playerRef.current?.unMute?.();
+    }
+  }, []);
+
   return {
     containerRef,
     isReady,
@@ -262,5 +273,6 @@ export function useYouTubePlayer(
     togglePlay,
     seekTo,
     setRate,
+    setMuted,
   };
 }

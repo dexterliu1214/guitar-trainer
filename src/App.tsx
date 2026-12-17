@@ -20,6 +20,7 @@ import { extractYouTubeId } from './utils/youtube';
 import { useLocalStorage } from './hooks/useLocalStorage';
 import { useGuitarAudioInput } from './hooks/useGuitarAudioInput';
 import { useYouTubePlayer } from './hooks/useYouTubePlayer';
+import { useStemPlayer } from './hooks/useStemPlayer';
 import { runCountIn } from './audio/metronome';
 import { AudioInterfaceBar } from './components/AudioInterfaceBar';
 import { PedalboardPanel } from './components/PedalboardPanel';
@@ -163,16 +164,115 @@ export default function App() {
     [triggerRestartFromA]
   );
 
-  const player = useYouTubePlayer(videoId, handleTimeTick);
+  const handleYouTubeTick = useCallback(
+    (time: number, isPlaying: boolean) => {
+      if (stemActiveRef.current) return;
+      handleTimeTick(time, isPlaying);
+    },
+    [handleTimeTick]
+  );
+
+  const handleStemTick = useCallback(
+    (time: number, isPlaying: boolean) => {
+      if (!stemActiveRef.current) return;
+      handleTimeTick(time, isPlaying);
+    },
+    [handleTimeTick]
+  );
+
+  const stemActiveRef = useRef(false);
+  const player = useYouTubePlayer(videoId, handleYouTubeTick);
+  const stem = useStemPlayer(videoId, handleStemTick);
+
+  useEffect(() => {
+    stemActiveRef.current = stem.stemModeActive;
+    if (stem.stemModeActive) {
+      // Mute YouTube video so audio comes purely from 6-stem AI mixer, while video stays visually synced
+      player.setMuted(true);
+      if (player.currentTime > 0 && stem.currentTime === 0) {
+        stem.seekTo(player.currentTime);
+      }
+      if (player.isPlaying) {
+        stem.play();
+      }
+    } else {
+      stem.pause();
+      player.setMuted(false);
+    }
+  }, [stem.stemModeActive]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const activeCurrentTime = stem.stemModeActive
+    ? stem.currentTime
+    : player.currentTime;
+  const activeDuration =
+    stem.stemModeActive && stem.duration > 0 ? stem.duration : player.duration;
+  const activeIsPlaying = stem.stemModeActive
+    ? stem.isPlaying
+    : player.isPlaying;
+  const activePlaybackRate = stem.stemModeActive
+    ? stem.playbackRate
+    : player.playbackRate;
+
+  const unifiedPlay = useCallback(() => {
+    if (stem.stemModeActive) {
+      stem.play();
+      player.setMuted(true);
+      player.seekTo(stem.currentTime);
+      player.play();
+    } else {
+      player.play();
+    }
+  }, [stem, player]);
+
+  const unifiedPause = useCallback(() => {
+    if (stem.stemModeActive) {
+      stem.pause();
+      player.pause();
+    } else {
+      player.pause();
+    }
+  }, [stem, player]);
+
+  const unifiedTogglePlay = useCallback(() => {
+    if (activeIsPlaying) {
+      unifiedPause();
+    } else {
+      unifiedPlay();
+    }
+  }, [activeIsPlaying, unifiedPause, unifiedPlay]);
+
+  const unifiedSeekTo = useCallback(
+    (seconds: number) => {
+      if (stem.stemModeActive) {
+        stem.seekTo(seconds);
+        player.seekTo(seconds);
+      } else {
+        player.seekTo(seconds);
+      }
+    },
+    [stem, player]
+  );
+
+  const unifiedSetRate = useCallback(
+    (rate: number) => {
+      if (stem.stemModeActive) {
+        stem.setRate(rate);
+        player.setRate(rate);
+      } else {
+        player.setRate(rate);
+      }
+    },
+    [stem, player]
+  );
 
   useEffect(() => {
     playerControlRef.current = {
-      pause: player.pause,
-      play: player.play,
-      seekTo: player.seekTo,
-      setRate: player.setRate,
+      pause: unifiedPause,
+      play: unifiedPlay,
+      seekTo: unifiedSeekTo,
+      setRate: unifiedSetRate,
     };
-  }, [player.pause, player.play, player.seekTo, player.setRate]);
+  }, [unifiedPause, unifiedPlay, unifiedSeekTo, unifiedSetRate]);
 
   useEffect(() => {
     loopStateRef.current = {
@@ -184,7 +284,7 @@ export default function App() {
       speedTrainer,
       loopRepCount,
       bpm,
-      playbackRate: player.playbackRate,
+      playbackRate: activePlaybackRate,
     };
   }, [
     loopEnabled,
@@ -194,7 +294,7 @@ export default function App() {
     speedTrainer,
     loopRepCount,
     bpm,
-    player.playbackRate,
+    activePlaybackRate,
   ]);
 
   useEffect(() => {
@@ -316,7 +416,7 @@ export default function App() {
       label,
       start: loopStart,
       end: loopEnd,
-      targetSpeed: player.playbackRate,
+      targetSpeed: activePlaybackRate,
       tags,
     };
     const nextSections = [...(activeSong?.sections ?? []), newSec];
@@ -335,8 +435,8 @@ export default function App() {
     setLoopEnd(sec.end);
     setLoopEnabled(true);
     setLoopRepCount(0);
-    player.seekTo(sec.start);
-    player.play();
+    unifiedSeekTo(sec.start);
+    unifiedPlay();
   };
 
   const handleRecordDrillAttempt = useCallback(
@@ -365,11 +465,11 @@ export default function App() {
 
       if (e.code === 'Space' && videoId) {
         e.preventDefault();
-        player.togglePlay();
+        unifiedTogglePlay();
       } else if (e.key === '[' && videoId) {
-        setLoopStart(player.currentTime);
+        setLoopStart(activeCurrentTime);
       } else if (e.key === ']' && videoId) {
-        setLoopEnd(player.currentTime);
+        setLoopEnd(activeCurrentTime);
       } else if ((e.key === 'l' || e.key === 'L') && videoId) {
         if (loopStart !== null && loopEnd !== null && loopEnd > loopStart) {
           setLoopEnabled((v) => !v);
@@ -377,19 +477,29 @@ export default function App() {
       } else if ((e.key === 'r' || e.key === 'R') && videoId) {
         if (loopStart !== null) triggerRestartFromA(false);
       } else if (e.key === 'ArrowLeft' && videoId) {
-        player.seekTo(player.currentTime - 3);
+        unifiedSeekTo(activeCurrentTime - 3);
       } else if (e.key === 'ArrowRight' && videoId) {
-        player.seekTo(player.currentTime + 3);
+        unifiedSeekTo(activeCurrentTime + 3);
       } else if (e.key === '-' && videoId) {
-        player.setRate(player.playbackRate - 0.05);
+        unifiedSetRate(activePlaybackRate - 0.05);
       } else if ((e.key === '+' || e.key === '=') && videoId) {
-        player.setRate(player.playbackRate + 0.05);
+        unifiedSetRate(activePlaybackRate + 0.05);
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [videoId, player, loopStart, loopEnd, triggerRestartFromA]);
+  }, [
+    videoId,
+    activeCurrentTime,
+    activePlaybackRate,
+    loopStart,
+    loopEnd,
+    triggerRestartFromA,
+    unifiedTogglePlay,
+    unifiedSeekTo,
+    unifiedSetRate,
+  ]);
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
@@ -473,6 +583,14 @@ export default function App() {
             <YouTubePlayAlong
               videoId={videoId}
               player={player}
+              stem={stem}
+              activeCurrentTime={activeCurrentTime}
+              activeDuration={activeDuration}
+              activeIsPlaying={activeIsPlaying}
+              activePlaybackRate={activePlaybackRate}
+              onTogglePlay={unifiedTogglePlay}
+              onSeekTo={unifiedSeekTo}
+              onSetRate={unifiedSetRate}
               onLoadUrl={handleLoadUrl}
               urlError={urlError}
               loopStart={loopStart}
@@ -494,7 +612,7 @@ export default function App() {
               onUpdateSpeedTrainer={(cfg) => {
                 setSpeedTrainer(cfg);
                 if (cfg.enabled) {
-                  player.setRate(cfg.startSpeed);
+                  unifiedSetRate(cfg.startSpeed);
                   setLoopRepCount(0);
                 }
               }}
@@ -524,7 +642,7 @@ export default function App() {
                 setBpm(b);
                 upsertCurrentSong({ bpm: b });
               }}
-              videoPlaybackRate={player.playbackRate}
+              videoPlaybackRate={activePlaybackRate}
               songNotes={activeSong?.notes ?? ''}
               onChangeNotes={(notes) => upsertCurrentSong({ notes })}
               savedSongs={savedSongs}

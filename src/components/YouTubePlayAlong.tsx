@@ -22,6 +22,8 @@ import type {
   SpeedTrainerConfig,
 } from '../types/guitar';
 import type { UseYouTubePlayerReturn } from '../hooks/useYouTubePlayer';
+import type { UseStemPlayerReturn } from '../hooks/useStemPlayer';
+import { StemMixerPanel } from './StemMixerPanel';
 import {
   YOUTUBE_BACKING_SHORTCUTS,
   formatTime,
@@ -31,6 +33,14 @@ import {
 interface YouTubePlayAlongProps {
   videoId: string | null;
   player: UseYouTubePlayerReturn;
+  stem: UseStemPlayerReturn;
+  activeCurrentTime: number;
+  activeDuration: number;
+  activeIsPlaying: boolean;
+  activePlaybackRate: number;
+  onTogglePlay: () => void;
+  onSeekTo: (seconds: number) => void;
+  onSetRate: (rate: number) => void;
   onLoadUrl: (rawInput: string) => void;
   urlError: string | null;
   loopStart: number | null;
@@ -59,6 +69,14 @@ const TECHNIQUE_TAGS = ['護弦', '推弦', '五聲音階', '強力和弦', '交
 export function YouTubePlayAlong({
   videoId,
   player,
+  stem,
+  activeCurrentTime,
+  activeDuration,
+  activeIsPlaying,
+  activePlaybackRate,
+  onTogglePlay,
+  onSeekTo,
+  onSetRate,
   onLoadUrl,
   urlError,
   loopStart,
@@ -92,10 +110,10 @@ export function YouTubePlayAlong({
   };
 
   const handleScrub = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!player.duration) return;
+    if (!activeDuration) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    player.seekTo(ratio * player.duration);
+    onSeekTo(ratio * activeDuration);
   };
 
   const toggleTag = (tag: string) => {
@@ -113,17 +131,17 @@ export function YouTubePlayAlong({
   };
 
   const progressPct =
-    player.duration > 0 ? (player.currentTime / player.duration) * 100 : 0;
+    activeDuration > 0 ? (activeCurrentTime / activeDuration) * 100 : 0;
   const loopStartPct =
-    player.duration > 0 && loopStart !== null
-      ? (loopStart / player.duration) * 100
+    activeDuration > 0 && loopStart !== null
+      ? (loopStart / activeDuration) * 100
       : 0;
   const loopWidthPct =
-    player.duration > 0 &&
+    activeDuration > 0 &&
     loopStart !== null &&
     loopEnd !== null &&
     loopEnd > loopStart
-      ? ((loopEnd - loopStart) / player.duration) * 100
+      ? ((loopEnd - loopStart) / activeDuration) * 100
       : 0;
 
   return (
@@ -249,9 +267,9 @@ export function YouTubePlayAlong({
               </div>
               <div className="font-mono text-xs text-zinc-400 shrink-0">
                 <span className="text-zinc-100">
-                  {formatTime(player.currentTime)}
+                  {formatTime(activeCurrentTime)}
                 </span>{' '}
-                / {formatTimeShort(player.duration)}
+                / {formatTimeShort(activeDuration)}
               </div>
             </div>
 
@@ -277,12 +295,12 @@ export function YouTubePlayAlong({
               )}
 
               {/* Saved section ticks */}
-              {player.duration > 0 &&
+              {activeDuration > 0 &&
                 sections.map((sec) => (
                   <span
                     key={sec.id}
                     className="pointer-events-none absolute top-0 h-2 w-1 bg-cyan-400/80"
-                    style={{ left: `${(sec.start / player.duration) * 100}%` }}
+                    style={{ left: `${(sec.start / activeDuration) * 100}%` }}
                   />
                 ))}
 
@@ -297,11 +315,11 @@ export function YouTubePlayAlong({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={player.togglePlay}
+                onClick={onTogglePlay}
                 className="flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-bold text-zinc-950 hover:bg-white cursor-pointer"
                 title="空白鍵 Space"
               >
-                {player.isPlaying ? (
+                {activeIsPlaying ? (
                   <>
                     <Pause className="h-3.5 w-3.5" /> 暫停
                   </>
@@ -325,7 +343,7 @@ export function YouTubePlayAlong({
               <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 ml-auto">
                 <button
                   type="button"
-                  onClick={() => player.setRate(player.playbackRate - 0.05)}
+                  onClick={() => onSetRate(activePlaybackRate - 0.05)}
                   className="p-1 text-zinc-400 hover:text-zinc-100 cursor-pointer"
                   title="降速 -5% (-)"
                 >
@@ -335,9 +353,9 @@ export function YouTubePlayAlong({
                   <button
                     key={r}
                     type="button"
-                    onClick={() => player.setRate(r)}
+                    onClick={() => onSetRate(r)}
                     className={`rounded px-1.5 py-0.5 font-mono text-[11px] transition cursor-pointer ${
-                      Math.abs(player.playbackRate - r) < 0.02
+                      Math.abs(activePlaybackRate - r) < 0.02
                         ? 'bg-amber-500 text-zinc-950 font-bold'
                         : 'text-zinc-400 hover:text-zinc-200'
                     }`}
@@ -347,14 +365,14 @@ export function YouTubePlayAlong({
                 ))}
                 <button
                   type="button"
-                  onClick={() => player.setRate(player.playbackRate + 0.05)}
+                  onClick={() => onSetRate(activePlaybackRate + 0.05)}
                   className="p-1 text-zinc-400 hover:text-zinc-100 cursor-pointer"
                   title="加速 +5% (+)"
                 >
                   <Plus className="h-3 w-3" />
                 </button>
                 <span className="px-1.5 font-mono text-[11px] font-bold text-amber-300 border-l border-zinc-800">
-                  {Math.round(player.playbackRate * 100)}%
+                  {Math.round(activePlaybackRate * 100)}%
                 </span>
               </div>
             </div>
@@ -366,7 +384,7 @@ export function YouTubePlayAlong({
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() => onSetLoopStart(player.currentTime)}
+                    onClick={() => onSetLoopStart(activeCurrentTime)}
                     className="rounded-md bg-zinc-800 px-2 py-1 text-[11px] font-semibold text-amber-300 hover:bg-zinc-700 cursor-pointer"
                     title="將目前時間設為循環起點 A (快捷鍵 [)"
                   >
@@ -401,7 +419,7 @@ export function YouTubePlayAlong({
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() => onSetLoopEnd(player.currentTime)}
+                    onClick={() => onSetLoopEnd(activeCurrentTime)}
                     className="rounded-md bg-zinc-800 px-2 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-zinc-700 cursor-pointer"
                     title="將目前時間設為循環終點 B (快捷鍵 ])"
                   >
@@ -612,6 +630,15 @@ export function YouTubePlayAlong({
             </div>
           </div>
         </div>
+      )}
+
+      {/* AI 6-Stem Mixer Bar (separate YouTube song & mute original guitar!) */}
+      {videoId && (
+        <StemMixerPanel
+          videoId={videoId}
+          videoTitle={player.videoTitle}
+          stem={stem}
+        />
       )}
     </div>
   );
