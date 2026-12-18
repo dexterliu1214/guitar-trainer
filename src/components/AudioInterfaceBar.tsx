@@ -2,22 +2,14 @@ import {
   Mic,
   MicOff,
   RefreshCw,
-  Volume2,
-  VolumeX,
   SlidersHorizontal,
   Cable,
-  Sliders,
-  ChevronDown,
-  ChevronUp,
 } from 'lucide-react';
 import type { GuitarAudioInputState } from '../hooks/useGuitarAudioInput';
 import type { AudioInputChannel } from '../audio/pitchDetector';
-import { PEDAL_META } from '../types/pedalboard';
 
 interface AudioInterfaceBarProps {
   audio: GuitarAudioInputState;
-  pedalboardOpen: boolean;
-  onTogglePedalboard: () => void;
 }
 
 const CHANNEL_OPTIONS: Array<{ id: AudioInputChannel; label: string }> = [
@@ -26,13 +18,7 @@ const CHANNEL_OPTIONS: Array<{ id: AudioInputChannel; label: string }> = [
   { id: 'ch2', label: 'Ch 2' },
 ];
 
-export function AudioInterfaceBar({
-  audio,
-  pedalboardOpen,
-  onTogglePedalboard,
-}: AudioInterfaceBarProps) {
-  const activePedals = audio.pedalboard.chain.filter((p) => p.enabled);
-
+export function AudioInterfaceBar({ audio }: AudioInterfaceBarProps) {
   return (
     <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 p-3 shadow-lg space-y-2">
       <div className="flex flex-wrap items-center gap-2.5">
@@ -111,59 +97,9 @@ export function AudioInterfaceBar({
           ))}
         </div>
 
-        {/* Quick Monitor Toggle + Modular Pedalboard Expander */}
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() =>
-              audio.setMonitorEnabled(!audio.pedalboard.monitorEnabled)
-            }
-            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
-              audio.pedalboard.monitorEnabled
-                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                : 'border-zinc-700 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
-            }`}
-            title="快速開關效果器監聽輸出"
-          >
-            {audio.pedalboard.monitorEnabled ? (
-              <Volume2 className="h-3.5 w-3.5" />
-            ) : (
-              <VolumeX className="h-3.5 w-3.5" />
-            )}
-            <span>{audio.pedalboard.monitorEnabled ? '監聽開' : '監聽關'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onTogglePedalboard}
-            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-              pedalboardOpen
-                ? 'border-amber-500 bg-amber-500/20 text-amber-300'
-                : 'border-zinc-700 bg-zinc-950 text-zinc-200 hover:border-amber-500/60 hover:text-amber-300'
-            }`}
-          >
-            <Sliders className="h-3.5 w-3.5" />
-            <span>效果器盤</span>
-            {activePedals.length > 0 && (
-              <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
-                {activePedals
-                  .slice(0, 3)
-                  .map((p) => PEDAL_META[p.id].name.slice(0, 4).toUpperCase())
-                  .join('·')}
-                {activePedals.length > 3 ? `+${activePedals.length - 3}` : ''}
-              </span>
-            )}
-            {pedalboardOpen ? (
-              <ChevronUp className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5" />
-            )}
-          </button>
-        </div>
-
         {/* Input Level Meter + Pitch Gate */}
-        <div className="flex items-center gap-2 ml-auto">
-          <div className="flex flex-col gap-0.5 w-24">
+        <div className="flex items-center gap-3 ml-auto">
+          <div className="flex flex-col gap-0.5 w-28">
             <div className="flex justify-between text-[10px] text-zinc-400">
               <span>訊號電平</span>
               <span className="font-mono">
@@ -185,7 +121,7 @@ export function AudioInterfaceBar({
           </div>
 
           <label
-            className="hidden xl:flex items-center gap-1.5 text-[11px] text-zinc-400"
+            className="hidden md:flex items-center gap-1.5 text-[11px] text-zinc-400"
             title="調整音高偵測靈敏度門檻（若空弦底噪誤觸請往右拉高）"
           >
             <SlidersHorizontal className="h-3 w-3" />
@@ -197,7 +133,7 @@ export function AudioInterfaceBar({
               step={0.002}
               value={audio.noiseGate}
               onChange={(e) => audio.setNoiseGate(parseFloat(e.target.value))}
-              className="studio-slider w-16"
+              className="studio-slider w-20"
             />
           </label>
         </div>
@@ -212,7 +148,9 @@ export function AudioInterfaceBar({
 
       {!audio.isListening && !audio.error && (
         <p className="text-[11px] text-zinc-400">
-          支援 USB 錄音介面：點「連接錄音介面」，若插在 Input 2 (Hi-Z) 請切到 <span className="text-amber-300 font-medium">Ch 2</span>；點「效果器盤」可自由串接 7 顆單顆效果器與 4×12 箱體模擬。
+          支援 USB 錄音介面：點「連接錄音介面」，若插在 Input 2 (Hi-Z) 請切到{' '}
+          <span className="text-amber-300 font-medium">Ch 2</span>
+          ，即可即時驅動指板透視鏡、記憶特訓與調音器。
         </p>
       )}
     </div>

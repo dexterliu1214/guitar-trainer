@@ -16,7 +16,6 @@ import { useGuitarAudioInput } from './hooks/useGuitarAudioInput';
 import { useYouTubePlayer } from './hooks/useYouTubePlayer';
 import { runCountIn } from './audio/metronome';
 import { AudioInterfaceBar } from './components/AudioInterfaceBar';
-import { PedalboardPanel } from './components/PedalboardPanel';
 import { FretboardXRay } from './components/FretboardXRay';
 import { FretboardDrillPanel } from './components/FretboardDrillPanel';
 import { YouTubePlayAlong } from './components/YouTubePlayAlong';
@@ -25,7 +24,6 @@ import { ShortcutsModal } from './components/ShortcutsModal';
 
 export default function App() {
   const [workspaceTab, setWorkspaceTab] = useState<AppWorkspaceTab>('xray');
-  const [pedalboardOpen, setPedalboardOpen] = useState(true);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const [songKey, setSongKey] = useLocalStorage<NoteName>('rifflab.key', 'A');
@@ -391,7 +389,7 @@ export default function App() {
                   RiffLab
                 </h1>
                 <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                  電吉他指板透視 × 效果器盤 × YouTube 練琴台
+                  電吉他指板透視 × 記憶特訓 × YouTube 練琴台
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400">
@@ -442,12 +440,7 @@ export default function App() {
       </header>
 
       <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-4 px-4 py-4">
-        <AudioInterfaceBar
-          audio={audio}
-          pedalboardOpen={pedalboardOpen}
-          onTogglePedalboard={() => setPedalboardOpen((v) => !v)}
-        />
-        {pedalboardOpen && <PedalboardPanel audio={audio} songBpm={bpm} />}
+        <AudioInterfaceBar audio={audio} />
 
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
           <div className="xl:col-span-8">

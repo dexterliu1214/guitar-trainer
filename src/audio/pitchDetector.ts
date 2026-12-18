@@ -1,12 +1,9 @@
 import type { DetectedPitch } from '../types/guitar';
-import type { PedalboardConfig } from '../types/pedalboard';
-import { DEFAULT_PEDALBOARD_CONFIG } from '../types/pedalboard';
 import {
   frequencyToMidiFloat,
   midiToNoteName,
   midiToOctave,
 } from '../utils/musicTheory';
-import { PedalboardGraph } from './pedalboard';
 
 export type AudioInputChannel = 'mix' | 'ch1' | 'ch2';
 
@@ -17,14 +14,8 @@ export interface AudioDeviceOption {
 
 export interface PitchEngineConfig {
   deviceId?: string;
-  outputDeviceId?: string;
   channel: AudioInputChannel;
   noiseGate: number;
-  pedalboard: PedalboardConfig;
-}
-
-interface ExtendedAudioContext extends AudioContext {
-  setSinkId?: (sinkId: string) => Promise<void>;
 }
 
 interface LowLatencyAudioTrackConstraints extends MediaTrackConstraints {
@@ -32,29 +23,19 @@ interface LowLatencyAudioTrackConstraints extends MediaTrackConstraints {
 }
 
 /**
- * Enumerates available audio input and output devices (including USB Audio Interfaces).
+ * Enumerates available audio input devices (including USB Audio Interfaces).
  */
-export async function listAudioDevices(): Promise<{
-  inputs: AudioDeviceOption[];
-  outputs: AudioDeviceOption[];
-}> {
+export async function listAudioDevices(): Promise<AudioDeviceOption[]> {
   if (!navigator.mediaDevices?.enumerateDevices) {
-    return { inputs: [], outputs: [] };
+    return [];
   }
   const devices = await navigator.mediaDevices.enumerateDevices();
-  const inputs = devices
+  return devices
     .filter((d) => d.kind === 'audioinput')
     .map((d, idx) => ({
       deviceId: d.deviceId,
       label: d.label || `音訊輸入裝置 ${idx + 1}`,
     }));
-  const outputs = devices
-    .filter((d) => d.kind === 'audiooutput')
-    .map((d, idx) => ({
-      deviceId: d.deviceId,
-      label: d.label || `音訊輸出裝置 ${idx + 1}`,
-    }));
-  return { inputs, outputs };
 }
 
 /**
@@ -122,16 +103,14 @@ function detectPitchYIN(
 
 /**
  * Low-latency Web Audio engine supporting USB Guitar Audio Interfaces,
- * per-channel routing, DRY YIN pitch detection, AudioWorklet Noise Gate,
- * and dynamic output sink routing (setSinkId).
+ * per-channel routing (Mix / Ch 1 / Ch 2), and clean DRY YIN pitch detection.
  */
 export class GuitarPitchEngine {
   private stream: MediaStream | null = null;
-  private ctx: ExtendedAudioContext | null = null;
+  private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private ch1Gain: GainNode | null = null;
   private ch2Gain: GainNode | null = null;
-  private pedalboardGraph: PedalboardGraph | null = null;
 
   private rafId: number | null = null;
   private buffer: Float32Array<ArrayBuffer> = new Float32Array(
@@ -143,39 +122,11 @@ export class GuitarPitchEngine {
   private config: PitchEngineConfig = {
     channel: 'mix',
     noiseGate: 0.01,
-    pedalboard: DEFAULT_PEDALBOARD_CONFIG,
   };
   private onUpdate: (pitch: DetectedPitch | null, rms: number) => void;
 
   constructor(onUpdate: (pitch: DetectedPitch | null, rms: number) => void) {
     this.onUpdate = onUpdate;
-  }
-
-  getLatencyMs(): number | null {
-    if (!this.ctx) return null;
-    const base = typeof this.ctx.baseLatency === 'number' ? this.ctx.baseLatency : 0;
-    const out =
-      typeof this.ctx.outputLatency === 'number' ? this.ctx.outputLatency : 0;
-    const totalMs = Math.round((base + out) * 1000);
-    return Number.isFinite(totalMs) && totalMs > 0 ? totalMs : null;
-  }
-
-  supportsOutputSelection(): boolean {
-    return (
-      typeof AudioContext !== 'undefined' &&
-      'setSinkId' in AudioContext.prototype
-    );
-  }
-
-  async setOutputDevice(outputDeviceId: string): Promise<void> {
-    this.config.outputDeviceId = outputDeviceId;
-    if (this.ctx?.setSinkId) {
-      try {
-        await this.ctx.setSinkId(outputDeviceId === 'default' ? '' : outputDeviceId);
-      } catch {
-        // Some browsers reject invalid sinkId; keep current output
-      }
-    }
   }
 
   async start(config: PitchEngineConfig): Promise<void> {
@@ -202,28 +153,9 @@ export class GuitarPitchEngine {
       (window as unknown as { webkitAudioContext: typeof AudioContext })
         .webkitAudioContext;
 
-    // Request lowest possible hardware buffer (~2-3ms / 128 samples at 48kHz)
-    try {
-      this.ctx = new AudioCtx({
-        latencyHint: 0.002,
-      }) as ExtendedAudioContext;
-    } catch {
-      this.ctx = new AudioCtx({
-        latencyHint: 'interactive',
-      }) as ExtendedAudioContext;
-    }
-
-    if (
-      config.outputDeviceId &&
-      config.outputDeviceId !== 'default' &&
-      this.ctx.setSinkId
-    ) {
-      try {
-        await this.ctx.setSinkId(config.outputDeviceId);
-      } catch {
-        // Fallback to system default output
-      }
-    }
+    this.ctx = new AudioCtx({
+      latencyHint: 'interactive',
+    });
 
     const source = this.ctx.createMediaStreamSource(this.stream);
     const splitter = this.ctx.createChannelSplitter(2);
@@ -239,7 +171,7 @@ export class GuitarPitchEngine {
     this.ch1Gain.connect(monoBus);
     this.ch2Gain.connect(monoBus);
 
-    // Branch 1: Clean DRY filtered signal into YIN Pitch Analyser
+    // Clean DRY band-limited signal into YIN Pitch Analyser
     const hp = this.ctx.createBiquadFilter();
     hp.type = 'highpass';
     hp.frequency.value = 60;
@@ -253,11 +185,6 @@ export class GuitarPitchEngine {
     this.buffer = new Float32Array(new ArrayBuffer(this.analyser.fftSize * 4));
 
     monoBus.connect(hp).connect(lp).connect(this.analyser);
-
-    // Branch 2: Ultra-Low-Latency Modular Pedalboard Graph -> Output
-    this.pedalboardGraph = await PedalboardGraph.create(this.ctx);
-    monoBus.connect(this.pedalboardGraph.input);
-    this.pedalboardGraph.output.connect(this.ctx.destination);
 
     this.applyLiveConfig(this.config);
     this.tick();
@@ -284,10 +211,6 @@ export class GuitarPitchEngine {
       this.ch1Gain.gain.setTargetAtTime(g1, now, 0.008);
       this.ch2Gain.gain.setTargetAtTime(g2, now, 0.008);
     }
-
-    if (this.pedalboardGraph) {
-      this.pedalboardGraph.applyConfig(this.config.pedalboard);
-    }
   }
 
   stop(): void {
@@ -295,8 +218,6 @@ export class GuitarPitchEngine {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
-    this.pedalboardGraph?.dispose();
-    this.pedalboardGraph = null;
     if (this.stream) {
       this.stream.getTracks().forEach((t) => t.stop());
       this.stream = null;
@@ -317,24 +238,18 @@ export class GuitarPitchEngine {
 
     this.analyser.getFloatTimeDomainData(this.buffer);
 
-    // Compute fast peak + RMS over ONLY the most recent 512 samples (~10ms) for snappy metering & fallback gate
+    // Fast RMS over the most recent 512 samples (~10ms) for snappy metering
     const len = this.buffer.length;
     const recentStart = Math.max(0, len - 512);
     let sumSq = 0;
-    let peak = 0;
     for (let i = recentStart; i < len; i++) {
       const v = this.buffer[i];
       sumSq += v * v;
-      const a = Math.abs(v);
-      if (a > peak) peak = a;
     }
     const rms = Math.sqrt(sumSq / (len - recentStart));
 
-    // Only triggers if browser lacked AudioWorklet fallback
-    this.pedalboardGraph?.tickPeak(peak);
-
     const nowMs = performance.now();
-    // Run heavy YIN pitch detection at ~30Hz (every 32ms) so main thread stays silky smooth
+    // Run YIN pitch detection at ~30Hz (every 32ms) so main thread stays smooth
     if (nowMs - this.lastYinRunMs >= 32) {
       this.lastYinRunMs = nowMs;
       if (rms < this.config.noiseGate) {
