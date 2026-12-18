@@ -150,7 +150,7 @@ export function AudioInterfaceBar({ audio }: AudioInterfaceBarProps) {
         <p className="text-[11px] text-zinc-400">
           支援 USB 錄音介面：點「連接錄音介面」，若插在 Input 2 (Hi-Z) 請切到{' '}
           <span className="text-amber-300 font-medium">Ch 2</span>
-          ，即可即時驅動指板透視鏡、記憶特訓與調音器。
+          ，即可即時驅動指板透視鏡與記憶特訓。
         </p>
       )}
     </div>

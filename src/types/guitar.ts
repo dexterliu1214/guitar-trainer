@@ -54,35 +54,6 @@ export interface DetectedPitch {
   timestamp: number;
 }
 
-export interface LoopSection {
-  id: string;
-  label: string;
-  start: number;
-  end: number;
-  targetSpeed: number;
-  tags: string[];
-}
-
-export interface SpeedTrainerConfig {
-  enabled: boolean;
-  startSpeed: number;
-  targetSpeed: number;
-  stepPercent: number;
-  loopsPerStep: number;
-}
-
-export interface SavedSong {
-  videoId: string;
-  title: string;
-  key: NoteName;
-  scale: ScaleId;
-  bpm: number;
-  tuning: TuningId;
-  sections: LoopSection[];
-  notes: string;
-  lastPlayedAt: number;
-}
-
 export interface FretMasteryRecord {
   attempts: number;
   hits: number;

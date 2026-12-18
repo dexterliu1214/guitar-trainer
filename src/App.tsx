@@ -1,30 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Guitar, Keyboard, Radar, Target, Sparkles } from 'lucide-react';
+import { useCallback, useState } from 'react';
+import { Guitar, Radar, Target, Sparkles } from 'lucide-react';
 import type {
   AppWorkspaceTab,
-  LoopSection,
   MasteryMap,
   NoteName,
-  SavedSong,
   ScaleId,
-  SpeedTrainerConfig,
   TuningId,
 } from './types/guitar';
-import { extractYouTubeId } from './utils/youtube';
 import { useLocalStorage } from './hooks/useLocalStorage';
 import { useGuitarAudioInput } from './hooks/useGuitarAudioInput';
-import { useYouTubePlayer } from './hooks/useYouTubePlayer';
-import { runCountIn } from './audio/metronome';
 import { AudioInterfaceBar } from './components/AudioInterfaceBar';
 import { FretboardXRay } from './components/FretboardXRay';
 import { FretboardDrillPanel } from './components/FretboardDrillPanel';
-import { YouTubePlayAlong } from './components/YouTubePlayAlong';
-import { StudioSidebar } from './components/StudioSidebar';
-import { ShortcutsModal } from './components/ShortcutsModal';
 
 export default function App() {
   const [workspaceTab, setWorkspaceTab] = useState<AppWorkspaceTab>('xray');
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const [songKey, setSongKey] = useLocalStorage<NoteName>('rifflab.key', 'A');
   const [scaleId, setScaleId] = useLocalStorage<ScaleId>(
@@ -35,294 +25,12 @@ export default function App() {
     'rifflab.tuning',
     'standard'
   );
-  const [bpm, setBpm] = useLocalStorage<number>('rifflab.bpm', 110);
-
-  const [savedSongs, setSavedSongs] = useLocalStorage<SavedSong[]>(
-    'rifflab.songs',
-    []
-  );
   const [masteryMap, setMasteryMap] = useLocalStorage<MasteryMap>(
     'rifflab.mastery',
     {}
   );
 
-  const [videoId, setVideoId] = useState<string | null>(null);
-  const [urlError, setUrlError] = useState<string | null>(null);
-  const [loopStart, setLoopStart] = useState<number | null>(null);
-  const [loopEnd, setLoopEnd] = useState<number | null>(null);
-  const [loopEnabled, setLoopEnabled] = useState(false);
-  const [countInEnabled, setCountInEnabled] = useState(true);
-  const [countInBeat, setCountInBeat] = useState<number | null>(null);
-  const [loopRepCount, setLoopRepCount] = useState(0);
-  const [speedTrainer, setSpeedTrainer] = useState<SpeedTrainerConfig>({
-    enabled: false,
-    startSpeed: 0.65,
-    targetSpeed: 1,
-    stepPercent: 5,
-    loopsPerStep: 2,
-  });
-
   const audio = useGuitarAudioInput();
-
-  const loopStateRef = useRef({
-    loopEnabled,
-    loopStart,
-    loopEnd,
-    countInEnabled,
-    speedTrainer,
-    loopRepCount,
-    bpm,
-    playbackRate: 1,
-    countingIn: false,
-  });
-
-  const cancelCountInRef = useRef<(() => void) | null>(null);
-  const playerControlRef = useRef<{
-    pause: () => void;
-    play: () => void;
-    seekTo: (s: number) => void;
-    setRate: (r: number) => void;
-  } | null>(null);
-
-  const triggerRestartFromA = useCallback((withSpeedCheck = false) => {
-    const st = loopStateRef.current;
-    const ctrl = playerControlRef.current;
-    if (!ctrl || st.loopStart === null) return;
-
-    let nextRate = st.playbackRate;
-    if (withSpeedCheck && st.speedTrainer.enabled) {
-      const nextReps = st.loopRepCount + 1;
-      if (nextReps >= st.speedTrainer.loopsPerStep) {
-        const bumped = Math.min(
-          st.speedTrainer.targetSpeed,
-          Math.round(
-            (st.playbackRate + st.speedTrainer.stepPercent / 100) * 20
-          ) / 20
-        );
-        nextRate = bumped;
-        ctrl.setRate(bumped);
-        setLoopRepCount(0);
-      } else {
-        setLoopRepCount(nextReps);
-      }
-    }
-
-    cancelCountInRef.current?.();
-
-    if (st.countInEnabled) {
-      loopStateRef.current.countingIn = true;
-      ctrl.pause();
-      ctrl.seekTo(st.loopStart);
-      const effectiveBpm = Math.max(40, Math.round(st.bpm * nextRate));
-      cancelCountInRef.current = runCountIn(
-        effectiveBpm,
-        4,
-        (beat) => setCountInBeat(beat),
-        () => {
-          setCountInBeat(null);
-          loopStateRef.current.countingIn = false;
-          ctrl.play();
-        }
-      );
-    } else {
-      ctrl.seekTo(st.loopStart);
-      ctrl.play();
-    }
-  }, []);
-
-  const handleTimeTick = useCallback(
-    (time: number, isPlaying: boolean) => {
-      const st = loopStateRef.current;
-      if (
-        !isPlaying ||
-        st.countingIn ||
-        !st.loopEnabled ||
-        st.loopStart === null ||
-        st.loopEnd === null ||
-        st.loopEnd <= st.loopStart
-      ) {
-        return;
-      }
-      if (time >= st.loopEnd) {
-        triggerRestartFromA(true);
-      }
-    },
-    [triggerRestartFromA]
-  );
-
-  const player = useYouTubePlayer(videoId, handleTimeTick);
-
-  useEffect(() => {
-    playerControlRef.current = {
-      pause: player.pause,
-      play: player.play,
-      seekTo: player.seekTo,
-      setRate: player.setRate,
-    };
-  }, [player.pause, player.play, player.seekTo, player.setRate]);
-
-  useEffect(() => {
-    loopStateRef.current = {
-      ...loopStateRef.current,
-      loopEnabled,
-      loopStart,
-      loopEnd,
-      countInEnabled,
-      speedTrainer,
-      loopRepCount,
-      bpm,
-      playbackRate: player.playbackRate,
-    };
-  }, [
-    loopEnabled,
-    loopStart,
-    loopEnd,
-    countInEnabled,
-    speedTrainer,
-    loopRepCount,
-    bpm,
-    player.playbackRate,
-  ]);
-
-  useEffect(() => {
-    return () => {
-      cancelCountInRef.current?.();
-    };
-  }, []);
-
-  const activeSong = useMemo(
-    () => savedSongs.find((s) => s.videoId === videoId) ?? null,
-    [savedSongs, videoId]
-  );
-
-  const upsertCurrentSong = useCallback(
-    (patch: Partial<SavedSong>) => {
-      if (!videoId) return;
-      setSavedSongs((prev) => {
-        const idx = prev.findIndex((s) => s.videoId === videoId);
-        if (idx === -1) {
-          const created: SavedSong = {
-            videoId,
-            title: player.videoTitle || videoId,
-            key: songKey,
-            scale: scaleId,
-            bpm,
-            tuning: tuningId,
-            sections: [],
-            notes: '',
-            lastPlayedAt: Date.now(),
-            ...patch,
-          };
-          return [created, ...prev].slice(0, 20);
-        }
-        const next = [...prev];
-        next[idx] = {
-          ...next[idx],
-          ...patch,
-          lastPlayedAt: Date.now(),
-        };
-        return next;
-      });
-    },
-    [videoId, player.videoTitle, songKey, scaleId, bpm, tuningId, setSavedSongs]
-  );
-
-  useEffect(() => {
-    if (videoId && player.videoTitle) {
-      upsertCurrentSong({ title: player.videoTitle });
-    }
-  }, [videoId, player.videoTitle]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const handleLoadUrl = (rawInput: string) => {
-    const id = extractYouTubeId(rawInput);
-    if (!id) {
-      setUrlError(
-        '無法辨識 YouTube 連結，請貼上完整的 youtube.com/watch?v=... 或 youtu.be/... 網址。'
-      );
-      return;
-    }
-    setUrlError(null);
-    cancelCountInRef.current?.();
-    setCountInBeat(null);
-    setLoopEnabled(false);
-    setLoopStart(null);
-    setLoopEnd(null);
-    setLoopRepCount(0);
-    setVideoId(id);
-
-    const existing = savedSongs.find((s) => s.videoId === id);
-    if (existing) {
-      setSongKey(existing.key);
-      setScaleId(existing.scale);
-      setBpm(existing.bpm);
-      setTuningId(existing.tuning);
-    } else {
-      setSavedSongs((prev) =>
-        [
-          {
-            videoId: id,
-            title: id,
-            key: songKey,
-            scale: scaleId,
-            bpm,
-            tuning: tuningId,
-            sections: [],
-            notes: '',
-            lastPlayedAt: Date.now(),
-          },
-          ...prev,
-        ].slice(0, 20)
-      );
-    }
-  };
-
-  const handleSelectSavedSong = (song: SavedSong) => {
-    cancelCountInRef.current?.();
-    setCountInBeat(null);
-    setVideoId(song.videoId);
-    setSongKey(song.key);
-    setScaleId(song.scale);
-    setBpm(song.bpm);
-    setTuningId(song.tuning);
-    setLoopEnabled(false);
-    setLoopStart(null);
-    setLoopEnd(null);
-  };
-
-  const handleDeleteSavedSong = (id: string) => {
-    setSavedSongs((prev) => prev.filter((s) => s.videoId !== id));
-    if (videoId === id) setVideoId(null);
-  };
-
-  const handleSaveSection = (label: string, tags: string[]) => {
-    if (loopStart === null || loopEnd === null || !videoId) return;
-    const newSec: LoopSection = {
-      id: `${Date.now()}`,
-      label,
-      start: loopStart,
-      end: loopEnd,
-      targetSpeed: player.playbackRate,
-      tags,
-    };
-    const nextSections = [...(activeSong?.sections ?? []), newSec];
-    upsertCurrentSong({ sections: nextSections });
-  };
-
-  const handleDeleteSection = (secId: string) => {
-    if (!activeSong) return;
-    upsertCurrentSong({
-      sections: activeSong.sections.filter((s) => s.id !== secId),
-    });
-  };
-
-  const handleSelectSection = (sec: LoopSection) => {
-    setLoopStart(sec.start);
-    setLoopEnd(sec.end);
-    setLoopEnabled(true);
-    setLoopRepCount(0);
-    player.seekTo(sec.start);
-    player.play();
-  };
 
   const handleRecordDrillAttempt = useCallback(
     (stringIndex: number, fret: number, hit: boolean, elapsedMs: number) => {
@@ -342,39 +50,6 @@ export default function App() {
     [setMasteryMap]
   );
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-
-      if (e.code === 'Space' && videoId) {
-        e.preventDefault();
-        player.togglePlay();
-      } else if (e.key === '[' && videoId) {
-        setLoopStart(player.currentTime);
-      } else if (e.key === ']' && videoId) {
-        setLoopEnd(player.currentTime);
-      } else if ((e.key === 'l' || e.key === 'L') && videoId) {
-        if (loopStart !== null && loopEnd !== null && loopEnd > loopStart) {
-          setLoopEnabled((v) => !v);
-        }
-      } else if ((e.key === 'r' || e.key === 'R') && videoId) {
-        if (loopStart !== null) triggerRestartFromA(false);
-      } else if (e.key === 'ArrowLeft' && videoId) {
-        player.seekTo(player.currentTime - 3);
-      } else if (e.key === 'ArrowRight' && videoId) {
-        player.seekTo(player.currentTime + 3);
-      } else if (e.key === '-' && videoId) {
-        player.setRate(player.playbackRate - 0.05);
-      } else if ((e.key === '+' || e.key === '=') && videoId) {
-        player.setRate(player.playbackRate + 0.05);
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [videoId, player, loopStart, loopEnd, triggerRestartFromA]);
-
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
       <header className="sticky top-0 z-30 border-b border-zinc-800/90 bg-zinc-950/90 backdrop-blur-md">
@@ -389,7 +64,7 @@ export default function App() {
                   RiffLab
                 </h1>
                 <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                  電吉他指板透視 × 記憶特訓 × YouTube 練琴台
+                  電吉他指板透視 × 記憶特訓
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400">
@@ -398,42 +73,30 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="flex items-center rounded-xl border border-zinc-800 bg-zinc-900 p-1">
-              <button
-                type="button"
-                onClick={() => setWorkspaceTab('xray')}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                  workspaceTab === 'xray'
-                    ? 'bg-amber-500 text-zinc-950 shadow-sm'
-                    : 'text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                <Radar className="h-3.5 w-3.5" />
-                指板透視 × 跟彈
-              </button>
-              <button
-                type="button"
-                onClick={() => setWorkspaceTab('drill')}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                  workspaceTab === 'drill'
-                    ? 'bg-amber-500 text-zinc-950 shadow-sm'
-                    : 'text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                <Target className="h-3.5 w-3.5" />
-                指板記憶特訓
-              </button>
-            </div>
-
+          <div className="flex items-center rounded-xl border border-zinc-800 bg-zinc-900 p-1">
             <button
               type="button"
-              onClick={() => setShortcutsOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-300 hover:border-zinc-600 hover:text-white cursor-pointer"
-              title="查看吉他手快捷鍵"
+              onClick={() => setWorkspaceTab('xray')}
+              className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                workspaceTab === 'xray'
+                  ? 'bg-amber-500 text-zinc-950 shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
             >
-              <Keyboard className="h-3.5 w-3.5 text-amber-400" />
-              <span className="hidden sm:inline">快捷鍵</span>
+              <Radar className="h-3.5 w-3.5" />
+              即時指板透視
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('drill')}
+              className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                workspaceTab === 'drill'
+                  ? 'bg-amber-500 text-zinc-950 shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <Target className="h-3.5 w-3.5" />
+              指板記憶特訓
             </button>
           </div>
         </div>
@@ -442,74 +105,7 @@ export default function App() {
       <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-4 px-4 py-4">
         <AudioInterfaceBar audio={audio} />
 
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-          <div className="xl:col-span-8">
-            <YouTubePlayAlong
-              videoId={videoId}
-              player={player}
-              onLoadUrl={handleLoadUrl}
-              urlError={urlError}
-              loopStart={loopStart}
-              loopEnd={loopEnd}
-              loopEnabled={loopEnabled}
-              countInEnabled={countInEnabled}
-              countInBeat={countInBeat}
-              speedTrainer={speedTrainer}
-              loopRepCount={loopRepCount}
-              sections={activeSong?.sections ?? []}
-              onSetLoopStart={(val) => setLoopStart(val)}
-              onSetLoopEnd={(val) => setLoopEnd(val)}
-              onToggleLoop={() => {
-                setLoopEnabled((v) => !v);
-                setLoopRepCount(0);
-              }}
-              onToggleCountIn={() => setCountInEnabled((v) => !v)}
-              onRestartFromA={() => triggerRestartFromA(false)}
-              onUpdateSpeedTrainer={(cfg) => {
-                setSpeedTrainer(cfg);
-                if (cfg.enabled) {
-                  player.setRate(cfg.startSpeed);
-                  setLoopRepCount(0);
-                }
-              }}
-              onSaveSection={handleSaveSection}
-              onSelectSection={handleSelectSection}
-              onDeleteSection={handleDeleteSection}
-              onApplyShortcutPreset={(k, sc, presetBpm) => {
-                setSongKey(k);
-                setScaleId(sc);
-                setBpm(presetBpm);
-              }}
-            />
-          </div>
-
-          <div className="xl:col-span-4">
-            <StudioSidebar
-              tuningId={tuningId}
-              onChangeTuning={(t) => {
-                setTuningId(t);
-                upsertCurrentSong({ tuning: t });
-              }}
-              livePitch={audio.livePitch}
-              isListening={audio.isListening}
-              onStartListening={() => void audio.startListening()}
-              bpm={bpm}
-              onChangeBpm={(b) => {
-                setBpm(b);
-                upsertCurrentSong({ bpm: b });
-              }}
-              videoPlaybackRate={player.playbackRate}
-              songNotes={activeSong?.notes ?? ''}
-              onChangeNotes={(notes) => upsertCurrentSong({ notes })}
-              savedSongs={savedSongs}
-              activeVideoId={videoId}
-              onSelectSavedSong={handleSelectSavedSong}
-              onDeleteSavedSong={handleDeleteSavedSong}
-            />
-          </div>
-        </div>
-
-        <section className="space-y-2">
+        <section className="space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-amber-400" />
@@ -537,18 +133,9 @@ export default function App() {
               songKey={songKey}
               scaleId={scaleId}
               tuningId={tuningId}
-              onChangeKey={(k) => {
-                setSongKey(k);
-                upsertCurrentSong({ key: k });
-              }}
-              onChangeScale={(sc) => {
-                setScaleId(sc);
-                upsertCurrentSong({ scale: sc });
-              }}
-              onChangeTuning={(t) => {
-                setTuningId(t);
-                upsertCurrentSong({ tuning: t });
-              }}
+              onChangeKey={setSongKey}
+              onChangeScale={setScaleId}
+              onChangeTuning={setTuningId}
               livePitch={audio.livePitch}
               lastPitch={audio.lastPitch}
               isListening={audio.isListening}
@@ -568,11 +155,6 @@ export default function App() {
           )}
         </section>
       </main>
-
-      <ShortcutsModal
-        open={shortcutsOpen}
-        onClose={() => setShortcutsOpen(false)}
-      />
     </div>
   );
 }
